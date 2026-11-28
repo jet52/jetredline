@@ -38,7 +38,9 @@ _SEP = r'\s*[-‐‑‒–—―−]\s*'
 # "N.D.C.C. § 11-11-39, N.D.C.C. § 11-11-43" the first match ran through the
 # second "N.D.C.C.", finditer resumed past it, and the second cite vanished
 # outright. A lookahead validates the attribution without eating it. The
-# "|\W|$" branch still consumes a single boundary character, as before.
+# boundary branch ("(?=\W)|$") is a lookahead for the same reason on a smaller
+# scale: consuming the character left a sentence-final cite with the sentence's
+# period in its raw_text ("N.D.C.C. § 14-09-06.2.").
 _NDCC_SECTION = re.compile(
     r'(?:(?:N[\s.]*D[\s.]*C(?:ent)*[.\s]*C(?:ode)*[,.\s]{0,3}'
     r'(?:[^\s\d]{0,3}|[Ss]ections?|[Ss]ecs?)\s{0,4})'
@@ -48,7 +50,7 @@ _NDCC_SECTION = re.compile(
     rf'{_SEP}(\d{{1,2}})(?:\.(\d+))?'
     r'((?:\((?:\d{1,2}|[A-Za-z]{1,4})\))*)'  # subsection(s): "(1)(a)"
     r'(?:(?=[,\s]*(?:of\s+the\s+)?'
-    r'(?:North\s+Dakota\s+Century\s+Code|N[\s.]*D[\s.]*C(?:ent)*[.\s]*C(?:ode)*))|\W|$)',
+    r'(?:North\s+Dakota\s+Century\s+Code|N[\s.]*D[\s.]*C(?:ent)*[.\s]*C(?:ode)*))|(?=\W)|$)',
     re.IGNORECASE,
 )
 
