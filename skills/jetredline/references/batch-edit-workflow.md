@@ -68,7 +68,23 @@ The script operates directly on the .docx ZIP archive — no unpack/pack pipelin
 
 ## 9c. Check the output
 
-Parse the JSON summary from apply_edits.py. If any edits failed, report them. Also check each result for a `matches` count above 1 — that edit landed on the first of several identical spans, so confirm it hit the intended one. If `--normalize-nbsp` was used, note `nbsp_normalized` for the Step 12 disclosure. Then validate the file:
+Parse the JSON summary `apply_edits.py` prints on stdout. Its keys:
+
+| Key | Meaning |
+| --- | --- |
+| `status` | `"ok"`, or `"error"` if any edit failed (the script then exits 1) |
+| `edits_total` | number of edits in the file |
+| `edits_applied` / `edits_partial` / `edits_skipped` / `edits_failed` | counts by outcome |
+| `nbsp_normalized` | spaces rewritten by `--normalize-nbsp` (0 without the flag) |
+| `edit_results` | one object per edit, in input order |
+
+Each `edit_results[]` object has `edit_index` (0-based position in the edits file), `status` (`ok` / `partial` / `skipped` / `error`), a `message` when there is something to report, and `matches` when the `old` span occurred more than once in its paragraph. With the 9b command's stdout redirected to a file, a one-line check:
+
+```bash
+$VENV_PYTHON -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['status'], d['edits_applied'], 'applied,', d['edits_failed'], 'failed'); [print(r['edit_index'], r['status'], r.get('message',''), r.get('matches','')) for r in d['edit_results'] if r['status']!='ok' or r.get('matches',1)>1]" <TMPDIR>/apply_summary.json
+```
+
+If any edits failed, report them. Also check each result for a `matches` count above 1 — that edit landed on the first of several identical spans, so confirm it hit the intended one. If `--normalize-nbsp` was used, note `nbsp_normalized` for the Step 12 disclosure. Then validate the file:
 ```bash
 $VENV_PYTHON "$SKILL_DIR/ooxml_validate.py" <output.docx>
 ```

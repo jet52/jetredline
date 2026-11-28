@@ -51,9 +51,11 @@ Court e-filing systems (e.g., C-Track) routinely produce raster-scanned briefs w
 $VENV_PYTHON "$SKILL_DIR/textquality.py" <file>.pdf [<file>.pdf ...]
 ```
 
-It classifies each file as **`text-ok`**, **`no-text-layer`**, or **`text-layer-corrupt`**, and prints the exact `ocrmypdf` command to run. Exit status is 1 if any file is corrupt. `--json` for machine use, `--quiet` to list only files needing work.
+It classifies each file as **`text-ok`**, **`no-text-layer`**, **`text-layer-corrupt`**, or **`UNKNOWN`**, and prints the exact `ocrmypdf` command to run. Exit status is 1 if any file is corrupt. `--json` for machine use, `--quiet` to list only files needing work.
 
 > **Why a third state matters.** A missing text layer and a *corrupt* one need different flags, and telling them apart by character count is impossible. A scanned nineteenth-century source extracted at **5,390 characters per page** — a hundred times any density threshold — and every one of those pages read like `"the assessmellt thereof shall Le suberdmate to the gelleral plall"` Dense, confident, and wrong. Because a layer existed, `--skip-text` skipped all of it and reported success; the verification that relied on it looked clean. Density alone cannot see this. `textquality.py` scores letter-sequence plausibility instead (internal case flips, vowelless tokens, impossible consonant runs), which separated corrupt from clean by more than tenfold across a measured corpus of briefs, book scans, and law-review PDFs.
+
+**`UNKNOWN` is not a failure.** It means a text layer is present but holds fewer than 200 alphabetic tokens, too small a sample to score (`UNKNOWN: only N alphabetic tokens; too small a sample to judge quality`). Short record items come back this way as a matter of course: notices, certificates of service, one-page orders. Treat the file as **`ingested-text`** and run no OCR on it. If a claim depends on that file and its text reads wrong when Pass 4 gets there, Pass 4 reads the page as an image and records the outcome as `image-read`.
 
 Fallback signals if `textquality.py` cannot run (both tools optional — degrade, don't error):
 - `pdffonts <file>.pdf` reports **zero embedded fonts** (near-certain image-only).
