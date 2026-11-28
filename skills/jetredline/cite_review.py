@@ -752,6 +752,52 @@ function findCand(hayNorm, cand) {
   return hayNorm.indexOf(c);
 }
 
+// Some PDFs subset the pilcrow to another glyph, so "[\\u00b614]" extracts as
+// "[914]" and a paragraph-pin search finds nothing. Probe the document's own
+// text: with no pilcrow anywhere, one character that prefixes a run of
+// bracketed numbers ([c1] [c2] [c3] ...) is the pilcrow's stand-in. A
+// document that brackets plain numbers ([1] [2] [3], footnote calls) is not
+// mangled, whatever runs its two-digit numbers happen to form. Returns the
+// stand-in character, or ''.
+function probePilcrow(texts) {
+  const all = texts.join(' ');
+  if (all.indexOf('\\u00b6') > -1) return '';
+  if (/\\[1\\]/.test(all) && /\\[2\\]/.test(all) && /\\[3\\]/.test(all)) return '';
+  const seen = {};
+  const re = /\\[(\\S)(\\d{1,3})\\]/g;
+  let m;
+  while ((m = re.exec(all))) {
+    (seen[m[1]] = seen[m[1]] || new Set()).add(parseInt(m[2], 10));
+  }
+  let best = '', bestRun = 0;
+  for (const ch in seen) {
+    let run = 0;
+    while (seen[ch].has(run + 1)) run++;
+    if (run > bestRun) { best = ch; bestRun = run; }
+  }
+  return bestRun >= 4 ? best : '';
+}
+
+// The paragraph number a set of ||-separated candidates pins, or ''.
+function pilcrowPin(cands) {
+  for (const c of cands) {
+    const m = /\\u00b6\\s*(\\d+)/.exec(c);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+// Located pages are remembered for the session, keyed by the PDF's own
+// fingerprint and the term: finding a quote in a long document takes
+// seconds, and the same pin is reopened many times in a review.
+function cacheGet(key) {
+  try { return JSON.parse(sessionStorage.getItem(key) || 'null'); }
+  catch (e) { return null; }
+}
+function cachePut(key, value) {
+  try { sessionStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+}
+
 const raw = atob(PDF_DATA);
 const bytes = new Uint8Array(raw.length);
 for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -839,10 +885,15 @@ try {
     return wrap;
   }
 
+  // The highlight term can gain a candidate below (a mangled-pilcrow form),
+  // so pages rendered later must read it at render time.
+  let hlTerm = HL;
+  let glyphNote = '';
+
   // Lazy render pages as they scroll into view.
   const io = new IntersectionObserver(entries => {
     entries.forEach(e => {
-      if (e.isIntersecting) renderPage(Number(e.target.id.slice(5)), HL);
+      if (e.isIntersecting) renderPage(Number(e.target.id.slice(5)), hlTerm);
     });
   }, { rootMargin: '600px 0px' });
   wraps.forEach(w => { if (w) io.observe(w); });
@@ -852,28 +903,63 @@ try {
   let targetPage = (PAGE >= 1 && PAGE <= pdf.numPages) ? PAGE : 0;
   const term = SEARCH || HL;
   if (!targetPage && term) {
-    bar.textContent = 'Searching\\u2026';
     const cands = term.split('||');
-    outer:
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const tc = await (await pdf.getPage(i)).getTextContent();
-      const text = norm(tc.items.map(item => item.str).join(' '));
-      for (const cand of cands) {
-        if (findCand(text, cand) > -1) { targetPage = i; break outer; }
+    const cacheKey = 'jetredline-pdf-page:' +
+      ((pdf.fingerprints && pdf.fingerprints[0]) || PDF_DATA.length) + ':' + term;
+    const hit = cacheGet(cacheKey);
+    if (hit && hit.page >= 1 && hit.page <= pdf.numPages) {
+      targetPage = hit.page;
+      if (hit.alt) { hlTerm = HL + '||' + hit.alt; glyphNote = hit.note || ''; }
+    } else {
+      // A browser suspends this loop while the tab is in the background, so
+      // a viewer opened there looks stalled until it is brought forward. Show
+      // how far the scan has got, and say so if it was held up.
+      let wasHidden = document.hidden;
+      document.addEventListener('visibilitychange',
+        () => { if (document.hidden) wasHidden = true; });
+      const pageTexts = [];
+      let alt = '';
+      outer:
+      for (let i = 1; i <= pdf.numPages; i++) {
+        bar.textContent = 'Searching\\u2026 page ' + i + ' of ' + pdf.numPages +
+          (wasHidden ? ' (paused while this tab was in the background)' : '');
+        const tc = await (await pdf.getPage(i)).getTextContent();
+        const text = norm(tc.items.map(item => item.str).join(' '));
+        pageTexts.push(text);
+        for (const cand of cands) {
+          if (findCand(text, cand) > -1) { targetPage = i; break outer; }
+        }
+      }
+      const pin = targetPage ? '' : pilcrowPin(cands);
+      const standIn = pin ? probePilcrow(pageTexts) : '';
+      if (standIn) {
+        alt = '[' + standIn + pin + ']';
+        for (let i = 0; i < pageTexts.length; i++) {
+          if (pageTexts[i].indexOf(alt) > -1) { targetPage = i + 1; break; }
+        }
+        if (targetPage) {
+          hlTerm = HL + '||' + alt;
+          glyphNote = ' (this PDF\\u2019s text prints \\u00b6 as "' + standIn + '")';
+        }
+      }
+      if (targetPage) {
+        cachePut(cacheKey, { page: targetPage, alt: glyphNote ? alt : '',
+                             note: glyphNote });
+      } else {
+        bar.textContent = 'Not found: ' + cands[0];
       }
     }
-    if (!targetPage) bar.textContent = 'Not found: ' + cands[0];
   }
 
   if (targetPage) {
-    const wrap = await renderPage(targetPage, HL);
+    const wrap = await renderPage(targetPage, hlTerm);
     wrap.classList.add('target-page');
     wrap.scrollIntoView({ block: 'start' });
     bar.textContent = 'Page ' + targetPage + ' of ' + pdf.numPages +
-      (term ? ' \\u2014 ' + term.split('||')[0] : '');
+      (term ? ' \\u2014 ' + term.split('||')[0] : '') + glyphNote;
     setTimeout(() => wrap.classList.remove('target-page'), 3000);
   } else {
-    renderPage(1, HL);
+    renderPage(1, hlTerm);
   }
 } catch (err) {
   const l = document.getElementById('loading');

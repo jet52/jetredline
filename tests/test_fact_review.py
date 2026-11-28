@@ -596,3 +596,50 @@ class TestCliGuards:
                           "--link-pdfs")
         assert r.returncode == 0, r.stderr
         assert "Sidecar:" not in r.stdout
+
+
+class TestViewerPilcrowProbe:
+    """Some district-court PDFs subset ¶ to a digit: "[¶14]" extracts as
+    "[914]". The viewer probes the document's text for the stand-in."""
+
+    def _run(self, tmp_path, calls):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not on PATH")
+        from cite_review import _pdfjs_viewer_template
+        template = _pdfjs_viewer_template()
+        start = template.index("function probePilcrow")
+        end = template.index("// Located pages are remembered")
+        f = tmp_path / "probe.js"
+        f.write_text(template[start:end]
+                     + "\nconsole.log(JSON.stringify(" + calls + "));\n",
+                     encoding="utf-8")
+        r = subprocess.run([node, str(f)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    def test_digit_stand_in_is_found(self, tmp_path):
+        pages = json.dumps([
+            " ".join(f"[9{n}] Finding number {n}." for n in range(1, 8)),
+            " ".join(f"[9{n}] Finding number {n}." for n in range(8, 16)),
+        ])
+        assert self._run(tmp_path, f"probePilcrow({pages})") == "9"
+
+    def test_document_with_a_real_pilcrow_is_not_probed(self, tmp_path):
+        pages = json.dumps(["[¶1] One. [91] [92] [93] [94] [95]"])
+        assert self._run(tmp_path, f"probePilcrow({pages})") == ""
+
+    def test_plain_bracketed_numbers_are_not_a_stand_in(self, tmp_path):
+        # Footnote calls [1]..[25]: "[11]".."[19]" would read as stand-in
+        # "1" with paragraphs 1-9 if the plain sequence were not checked.
+        pages = json.dumps([" ".join(f"text [{n}]" for n in range(1, 26))])
+        assert self._run(tmp_path, f"probePilcrow({pages})") == ""
+
+    def test_short_run_is_not_enough(self, tmp_path):
+        pages = json.dumps(["See [91] and [92] and [93]."])
+        assert self._run(tmp_path, f"probePilcrow({pages})") == ""
+
+    def test_pin_number_read_from_the_candidates(self, tmp_path):
+        calls = ('[pilcrowPin(["¶ 14", "¶14", "[¶14]", "14."]), '
+                 'pilcrowPin(["some quoted words"])]')
+        assert self._run(tmp_path, calls) == ["14", ""]
