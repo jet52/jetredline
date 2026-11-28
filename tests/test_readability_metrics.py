@@ -190,3 +190,35 @@ def test_markers_do_not_change_the_metrics():
     assert R.analyze_document(marked)["overall"] == \
         R.analyze_document(plain)["overall"]
     assert R.strip_structure_markers(marked) == plain
+
+
+# --- no textstat ------------------------------------------------------------
+
+def test_runs_without_textstat(tmp_path):
+    """A venv missing textstat used to exit 1 and drop the whole section."""
+    draft = tmp_path / "draft.md"
+    draft.write_text(opinion())
+    blocker = tmp_path / "block"
+    blocker.mkdir()
+    (blocker / "textstat.py").write_text("raise ImportError('blocked')\n")
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--file", str(draft)],
+        capture_output=True, text=True,
+        env={"PYTHONPATH": str(blocker), "PATH": "/usr/bin:/bin"})
+    assert proc.returncode == 0, proc.stderr
+    assert "textstat is not installed" in proc.stderr
+    result = json.loads(proc.stdout)
+    assert isinstance(result["overall"]["fk_grade"], float)
+
+
+def test_fk_estimate_tracks_textstat():
+    textstat = pytest.importorskip("textstat")
+    text = ("The district court found the facts and applied the statute. "
+            "We review that application for an abuse of discretion. "
+            "Nothing in the record shows the court misapplied the law.")
+    saved, R.textstat = R.textstat, None
+    try:
+        estimate = R.fk_grade(text)
+    finally:
+        R.textstat = saved
+    assert abs(estimate - textstat.flesch_kincaid_grade(text)) < 2.5

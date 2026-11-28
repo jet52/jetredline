@@ -20,12 +20,15 @@ from pathlib import Path
 try:
     import textstat
 except ImportError:
-    # Point the hint at whatever interpreter ran us — the workflow always
-    # invokes this script with $VENV_PYTHON, so that's the venv to repair.
-    print(f"Error: textstat not installed. Run: uv pip install textstat "
+    # Everything here but the Flesch-Kincaid grade is standard library, and
+    # fk_grade() has a syllable estimate of its own. Keep the section alive
+    # in a broken venv and say how to repair it: the hint names whatever
+    # interpreter ran us, which the workflow sets to $VENV_PYTHON.
+    textstat = None
+    print("Note: textstat is not installed; Flesch-Kincaid grades use a "
+          "syllable estimate. To restore it: uv pip install textstat "
           f'--python "{sys.executable}"',
           file=sys.stderr)
-    sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +83,8 @@ def fk_grade(text: str) -> float:
     sandbox otherwise dies here with an unhandled LookupError."""
     global _FK_FALLBACK_NOTED
     try:
-        return textstat.flesch_kincaid_grade(text)
+        if textstat is not None:
+            return textstat.flesch_kincaid_grade(text)
     except LookupError:
         if not _FK_FALLBACK_NOTED:
             print("Note: textstat's pronouncing dictionary is unavailable "
