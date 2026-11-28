@@ -62,9 +62,9 @@ The **Substantive Concerns** section varies by `DOC_TYPE`.
 
 One or more provided source files could not be fully read. Fact-check and brief-coverage findings below are **incomplete** for the listed material.
 
-| File | Reason | Passes affected | Remediation |
-|---|---|---|---|
-| [file.pdf] | image-only / no text layer (or OCR-low-confidence) | Pass 4, Pass 6 | OCR attempted (ocrmypdf) — failed / low-confidence; recommend manual review or re-OCR |
+| File | Relied on? | Reason | Passes affected | Remediation |
+|---|---|---|---|---|
+| [file.pdf] | claim-bearing (cited at ¶ N) / not claim-bearing | image-only / no text layer (or OCR-low-confidence) | Pass 4, Pass 6 | OCR attempted (ocrmypdf) — failed / low-confidence; recommend manual review or re-OCR |
 
 **Inputs ingested: N of M.**
 ```
