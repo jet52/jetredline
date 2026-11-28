@@ -16,8 +16,20 @@ For each PDF:
       are separated by form feeds either way, so page numbers line up with
       `pdf_page_grep.py`.
 
+Concealed text. Each PDF is also scanned for text a reader of the page
+cannot see (hidden_text.py; needs PyMuPDF), and concealed passages are removed
+from the sidecar, so the passes read the document a person reads. pypdf and
+pdftotext both return invisible text exactly as they return visible text, so
+without this a white-on-white payload in a brief reaches the model verbatim.
+Everything removed is disclosed: the count is printed, and with --hidden-dir
+the findings are merged into that directory's summary and report (see
+hidden_scan.py). A sidecar that was kept is still checked, and rewritten if
+it holds a concealed passage. A PDF that could not be scanned says so; its
+sidecar is written unredacted and the file is reported as not scanned.
+
 Usage:
     pdf_text_sidecars.py FILE_OR_DIR [FILE_OR_DIR ...] [--force] [--json]
+                         [--hidden-dir <TMPDIR>/hidden] [--no-hidden-scan]
 
 A directory means every `*.pdf` directly inside it. `*.ocr.pdf` files are
 never treated as documents in their own right.
@@ -25,6 +37,7 @@ never treated as documents in their own right.
 Output, one line per PDF:
     written  R12 - Order.pdf  (3 pages, 4,812 chars)
     kept     R13 - Notice.pdf
+    redacted R14 - Brief.pdf  (2 concealed passages removed)
     empty    R37 - Tax Statement.pdf  (1 page, 0 chars)  <- needs the OCR ladder
     failed   R40 - Exhibit.pdf: <reason>
 
@@ -39,6 +52,13 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+try:  # concealed-text scan; extraction still works without it
+    import hidden_scan
+    import hidden_text
+except ImportError:  # pragma: no cover - a partial install
+    hidden_scan = None
+    hidden_text = None
 
 
 def _pdftotext(pdf: Path):
@@ -101,17 +121,77 @@ def collect(paths) -> tuple[list[Path], list[str]]:
     return pdfs, problems
 
 
-def write_sidecar(pdf: Path, force: bool = False) -> dict:
-    """Ensure `<stem>.txt` exists beside ``pdf``. Returns a result dict."""
+def _scan(pdf: Path, source: Path):
+    """(record, review) from the concealed-text scan of ``source``, or
+    (None, None) when the scanner is not installed."""
+    if hidden_scan is None:
+        return None, None
+    record, review = hidden_scan.scan_pdf(source)
+    record["file"] = str(pdf)
+    if source != pdf:
+        record["scanned_source"] = str(source)
+    return record, review
+
+
+_WITHHELD_MARK = "[jetredline: "
+
+
+def _redact(text: str, review) -> tuple[str, int]:
+    """``text`` without the passages a reader of the page cannot see.
+
+    When anything is removed, a one-line note is put at the top of the text
+    naming the pages. A pass that greps this file and finds nothing must be
+    able to tell that the file is not the whole text layer: some of what was
+    removed is OCR text over a faint stretch of a scan, which is on the page
+    for anyone who looks at it.
+    """
+    if review is None or not review.scanned:
+        return text, 0
+    cleaned, removed = hidden_text.redact_concealed(text, review)
+    if removed and not cleaned.startswith(_WITHHELD_MARK):
+        pages = ", ".join(str(p) for p in review.pages_affected if p)
+        cleaned = (
+            f"{_WITHHELD_MARK}{removed} passage(s) not visible on the page "
+            f"were withheld from this text"
+            + (f" (page(s) {pages})" if pages else "")
+            + ". Before concluding this document is silent on a point, look "
+              "at those pages as images (pdftoppm -png, then Read the PNG; "
+              "never Read the PDF itself).]\n" + cleaned)
+    return cleaned, removed
+
+
+def write_sidecar(pdf: Path, force: bool = False, scan: bool = True) -> dict:
+    """Ensure `<stem>.txt` exists beside ``pdf``. Returns a result dict.
+
+    With ``scan``, the result carries the concealed-text record under
+    ``hidden`` (concealed text included: callers must not print it) and the
+    number of passages removed from the sidecar under ``concealed_removed``.
+    """
     sidecar = pdf.with_suffix(".txt")
     ocr = pdf.with_name(pdf.stem + ".ocr.pdf")
     source = ocr if ocr.is_file() else pdf
     result = {"pdf": str(pdf), "sidecar": str(sidecar),
               "source": str(source)}
+    record, review = _scan(pdf, source) if scan else (None, None)
+    if record is not None:
+        result["hidden"] = record
+        record["redacted_from_text"] = 0
     try:
         if (not force and sidecar.is_file()
                 and sidecar.stat().st_mtime >= source.stat().st_mtime):
-            result["status"] = "kept"
+            # Current, but possibly written before the scan existed, or by
+            # another tool: make sure it does not carry a concealed passage.
+            removed = 0
+            if review is not None and review.scanned and review.spans:
+                old = sidecar.read_text(encoding="utf-8", errors="replace")
+                cleaned, removed = _redact(old, review)
+                if removed:
+                    sidecar.write_text(cleaned, encoding="utf-8")
+                    record["redacted_from_text"] = removed
+                else:
+                    record["sidecar_already_redacted"] = True
+            result["status"] = "redacted" if removed else "kept"
+            result["concealed_removed"] = removed
             return result
     except OSError as e:
         result.update(status="failed", reason=str(e))
@@ -122,6 +202,10 @@ def write_sidecar(pdf: Path, force: bool = False) -> dict:
         result.update(status="failed",
                       reason="neither pdftotext nor pypdf could read it")
         return result
+    text, removed = _redact(text, review)
+    result["concealed_removed"] = removed
+    if record is not None:
+        record["redacted_from_text"] = removed
     try:
         sidecar.write_text(text, encoding="utf-8")
     except OSError as e:
@@ -141,13 +225,38 @@ def main() -> int:
     parser.add_argument("--force", action="store_true",
                         help="rewrite sidecars that are already current")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--hidden-dir",
+                        help="merge concealed-text findings into this "
+                             "directory's summary and report (hidden_scan.py)")
+    parser.add_argument("--no-hidden-scan", action="store_true",
+                        help="skip the concealed-text scan and redaction")
     args = parser.parse_args()
 
     pdfs, problems = collect(args.paths)
-    results = [write_sidecar(p, force=args.force) for p in pdfs]
+    results = [write_sidecar(p, force=args.force,
+                             scan=not args.no_hidden_scan) for p in pdfs]
+
+    # The scan records hold the concealed text itself. Take them out of the
+    # results before anything is printed; they go only to --hidden-dir.
+    records = []
+    for r in results:
+        rec = r.pop("hidden", None)
+        if rec is not None:
+            records.append(rec)
+            r["concealed_findings"] = len(rec.get("findings", []))
+            r["hidden_scanned"] = bool(rec.get("scanned"))
+    hidden_summary = None
+    if args.hidden_dir and records:
+        hidden_summary = hidden_scan.record_results(args.hidden_dir, records)
 
     if args.json:
-        print(json.dumps({"results": results, "problems": problems}, indent=2))
+        payload = {"results": results, "problems": problems}
+        if hidden_summary is not None:
+            payload["hidden_text"] = {
+                k: hidden_summary[k] for k in (
+                    "files_examined", "files_not_scanned",
+                    "files_with_findings", "findings_total")}
+        print(json.dumps(payload, indent=2))
     else:
         for r in results:
             name = Path(r["pdf"]).name
@@ -155,19 +264,52 @@ def main() -> int:
                 print(f"failed   {name}: {r['reason']}")
             elif r["status"] == "kept":
                 print(f"kept     {name}")
+            elif r["status"] == "redacted":
+                print(f"redacted {name}  ({r['concealed_removed']} concealed "
+                      f"passage(s) removed)")
             else:
                 pages = r["pages"]
                 detail = (f"({pages} page{'s' if pages != 1 else ''}, "
                           f"{r['chars']:,} chars)")
                 tail = "  <- needs the OCR ladder" if r["status"] == "empty" else ""
+                if r.get("concealed_removed"):
+                    tail += (f"  <- {r['concealed_removed']} concealed "
+                             f"passage(s) removed")
                 print(f"{r['status']:<8} {name}  {detail}{tail}")
         for msg in problems:
             print(f"error: {msg}", file=sys.stderr)
         counts = {s: sum(1 for r in results if r["status"] == s)
-                  for s in ("written", "kept", "empty", "failed")}
+                  for s in ("written", "kept", "redacted", "empty", "failed")}
         print(f"{len(results)} PDF(s): {counts['written']} written, "
-              f"{counts['kept']} kept, {counts['empty']} empty, "
-              f"{counts['failed']} failed", file=sys.stderr)
+              f"{counts['kept']} kept, {counts['redacted']} redacted, "
+              f"{counts['empty']} empty, {counts['failed']} failed",
+              file=sys.stderr)
+        if args.no_hidden_scan:
+            print("Concealed-text scan skipped (--no-hidden-scan).",
+                  file=sys.stderr)
+        elif not records:
+            print("Concealed-text scan unavailable (hidden_scan.py could not "
+                  "be loaded): these PDFs were NOT scanned and the sidecars "
+                  "are unredacted.", file=sys.stderr)
+        else:
+            found = sum(len(rec.get("findings", [])) for rec in records)
+            unscanned = sum(1 for rec in records if not rec.get("scanned"))
+            print(f"Concealed text: {found} passage(s) found in "
+                  f"{sum(1 for rec in records if rec.get('findings'))} "
+                  f"file(s); {unscanned} file(s) not scanned.",
+                  file=sys.stderr)
+            if unscanned:
+                reason = next((rec.get("unavailable_reason") for rec in records
+                               if not rec.get("scanned")), "")
+                print(f"  NOT SCANNED is not clean. First reason: {reason}",
+                      file=sys.stderr)
+            if found and args.hidden_dir:
+                print(f"  Summary (safe to read): "
+                      f"{Path(args.hidden_dir) / hidden_scan.SUMMARY_NAME}",
+                      file=sys.stderr)
+            elif found:
+                print("  Re-run with --hidden-dir to record the findings.",
+                      file=sys.stderr)
 
     failed = any(r["status"] == "failed" for r in results)
     return 2 if (failed or problems) else 0

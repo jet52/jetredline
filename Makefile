@@ -7,6 +7,8 @@ SPLITMARKS_SRC := ../splitmarks/splitmarks.py
 SPLITMARKS_DEST := skills/jetredline/splitmarks.py
 TEXTQUALITY_SRC := ../splitmarks/textquality.py
 TEXTQUALITY_DEST := skills/jetredline/textquality.py
+HIDDENTEXT_SRC := ../jetbriefcheck/skill/core/hidden_text.py
+HIDDENTEXT_DEST := skills/jetredline/hidden_text.py
 CITESTYLE_SRC := ../jetcite/reference/nd-citation-style.md
 CITESTYLE_DEST := skills/jetredline/references/nd-citation-style.md
 NDRULES_DB := $(HOME)/code/ndlaw-mcp/rules.db
@@ -15,7 +17,7 @@ NDRULES_DEST := skills/jetredline/references/nd-appellate-rules.md
 PLUGIN_ZIP := $(SKILL_NAME)-plugin-$(VERSION).zip
 WEB_ZIP := $(SKILL_NAME)-web-$(VERSION).zip
 
-.PHONY: package package-plugin package-web package-all clean install test test-structure test-unit release check-assets vendor-jetcite vendor-splitmarks vendor-textquality vendor-citestyle vendor-ndrules drift-check version-check
+.PHONY: package package-plugin package-web package-all clean install test test-structure test-unit release check-assets vendor-jetcite vendor-splitmarks vendor-textquality vendor-hiddentext vendor-citestyle vendor-ndrules drift-check version-check
 
 # Public package targets clean first (so zip -r never updates a stale archive),
 # then delegate to a build-* recipe. package-all cleans once and builds all three
@@ -118,6 +120,16 @@ vendor-textquality:
 	cp $(TEXTQUALITY_SRC) $(TEXTQUALITY_DEST)
 	@echo "Vendored textquality from $(TEXTQUALITY_SRC)"
 
+# Concealed-content scanner (PDF visibility check, invisible-character
+# detection, redaction of concealed text from extracted text). Canonical copy
+# lives in the jetbriefcheck repo, where it was built and calibrated against
+# filed briefs; hidden_scan.py and pdf_text_sidecars.py import it from beside
+# them. It needs PyMuPDF at run time and reports "not scanned" without it.
+vendor-hiddentext:
+	@test -f $(HIDDENTEXT_SRC) || (echo "FAIL: hidden_text source not found at $(HIDDENTEXT_SRC)" && exit 1)
+	cp $(HIDDENTEXT_SRC) $(HIDDENTEXT_DEST)
+	@echo "Vendored hidden_text from $(HIDDENTEXT_SRC)"
+
 # The ND Supreme Court's Redbook supplement. Canonical copy lives in the jetcite
 # repo so jetmemo, jetredline, and jetrehearing cite one identical rule set.
 vendor-citestyle:
@@ -146,6 +158,12 @@ drift-check:
 	  echo "textquality: in sync with canonical."; \
 	else \
 	  echo "textquality: canonical repo not present ($(TEXTQUALITY_SRC)); skipping drift check."; \
+	fi
+	@if [ -f $(HIDDENTEXT_SRC) ]; then \
+	  cmp -s $(HIDDENTEXT_SRC) $(HIDDENTEXT_DEST) || { echo "DRIFT: $(HIDDENTEXT_DEST) differs from canonical $(HIDDENTEXT_SRC) — run 'make vendor-hiddentext'"; exit 1; }; \
+	  echo "hidden_text: in sync with canonical."; \
+	else \
+	  echo "hidden_text: canonical repo not present ($(HIDDENTEXT_SRC)); skipping drift check."; \
 	fi
 	@if [ -f $(CITESTYLE_SRC) ]; then \
 	  cmp -s $(CITESTYLE_SRC) $(CITESTYLE_DEST) || { echo "DRIFT: $(CITESTYLE_DEST) differs from canonical $(CITESTYLE_SRC) — run 'make vendor-citestyle'"; exit 1; }; \
@@ -182,6 +200,7 @@ test-structure: drift-check version-check
 	@test -d skills/jetredline/lib/jetcite || (echo "FAIL: skills/jetredline/lib/jetcite/ missing — run 'make vendor-jetcite'" && exit 1)
 	@test -f skills/jetredline/splitmarks.py || (echo "FAIL: skills/jetredline/splitmarks.py missing — run 'make vendor-splitmarks'" && exit 1)
 	@test -f skills/jetredline/textquality.py || (echo "FAIL: skills/jetredline/textquality.py missing — run 'make vendor-textquality'" && exit 1)
+	@test -f skills/jetredline/hidden_text.py || (echo "FAIL: skills/jetredline/hidden_text.py missing — run 'make vendor-hiddentext'" && exit 1)
 	@test -f skills/jetredline/nd_rules_export.py || (echo "FAIL: skills/jetredline/nd_rules_export.py missing" && exit 1)
 	@test -f install.sh || (echo "FAIL: install.sh missing" && exit 1)
 	@test -f install.ps1 || (echo "FAIL: install.ps1 missing" && exit 1)

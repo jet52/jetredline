@@ -73,6 +73,29 @@ def _from_pypdf(pdf: Path):
         return None
 
 
+def _without_concealed(pdf: Path, text):
+    """``text`` minus passages a reader of the page cannot see.
+
+    A sidecar written by pdf_text_sidecars.py is already redacted. This covers
+    the PDF searched with no sidecar: both extractors above return invisible
+    text exactly as they return visible text, and a snippet printed from it
+    would put a concealed passage in front of the model.
+    """
+    if not text:
+        return text
+    try:
+        import pdf_text_sidecars as sidecars
+    except ImportError:
+        return text
+    _record, review = sidecars._scan(pdf, pdf)
+    cleaned, removed = sidecars._redact(text, review)
+    if removed:
+        print(f"pdf_page_grep: {pdf.name}: {removed} concealed passage(s) "
+              f"left out of the search (run hidden_scan.py to report them)",
+              file=sys.stderr)
+    return cleaned
+
+
 def pages_of(pdf: Path):
     """List of page texts (1-indexed by position), or None if unreadable.
 
@@ -83,6 +106,7 @@ def pages_of(pdf: Path):
     text = _from_sidecar(pdf)
     if text is None and pdf.suffix.lower() == ".pdf":
         text = _from_pdftotext(pdf) or _from_pypdf(pdf)
+        text = _without_concealed(pdf, text)
     if text is None and pdf.suffix.lower() != ".pdf":
         try:
             text = pdf.read_text(encoding="utf-8", errors="replace")

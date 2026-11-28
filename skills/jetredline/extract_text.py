@@ -38,6 +38,12 @@ Behavior:
       The markers are extraction artifacts, not draft text: an edit's
       search string must never include them (apply_edits.py strips a
       leading marker if one is copied).
+    - Concealed text is left out: runs formatted as hidden, coloured to
+      match their background, or set at 2pt or smaller (hidden_docx.py), and
+      runs of four or more invisible Unicode characters. The extraction is
+      the draft a reader of the printed page sees; what was left out is
+      counted in the stderr summary and reported by hidden_scan.py, never
+      shown here.
 
 Usage:
     python extract_text.py --input draft.docx [--output draft.md]
@@ -57,6 +63,13 @@ import zipfile
 from pathlib import Path
 
 import defusedxml.minidom
+
+try:  # concealed-text detection; extraction still works without it
+    import hidden_docx
+    import hidden_text
+except ImportError:  # pragma: no cover - a partial install
+    hidden_docx = None
+    hidden_text = None
 
 # Subtrees whose text must not leak into the extraction (by localName).
 _SKIP_SUBTREES = {
@@ -80,11 +93,41 @@ def _local_name(node) -> str:
     return node.localName or ""
 
 
-def _para_text(para_elem, footnote_refs: list) -> str:
+def _strip_invisible_runs(text: str, counter: list | None = None) -> str:
+    """Remove runs of four or more invisible characters (a tag-block or
+    variation-selector payload). Shorter runs stay: a stray zero-width space
+    is noise, and removing it would make an edit's search text miss."""
+    if hidden_text is None or not text:
+        return text
+    out: list[str] = []
+    run: list[str] = []
+
+    def flush():
+        if len(run) >= hidden_docx.MIN_INVISIBLE_RUN:
+            if counter is not None:
+                counter.append(len(run))
+        else:
+            out.extend(run)
+        run.clear()
+
+    for ch in text:
+        if hidden_text._is_invisible_char(ch):
+            run.append(ch)
+        else:
+            flush()
+            out.append(ch)
+    flush()
+    return "".join(out)
+
+
+def _para_text(para_elem, footnote_refs: list, concealed=None,
+               counter: list | None = None) -> str:
     """Concatenate the visible text of one w:p, in document order.
 
     Appends any footnote-reference ids encountered to ``footnote_refs`` and
-    emits a markdown [^id] marker in their place.
+    emits a markdown [^id] marker in their place. Runs in ``concealed`` (see
+    hidden_docx.concealed_run_nodes) are left out, their lengths appended to
+    ``counter``.
     """
     parts: list[str] = []
 
@@ -94,6 +137,10 @@ def _para_text(para_elem, footnote_refs: list) -> str:
                 continue
             name = _local_name(child)
             if name in _SKIP_SUBTREES:
+                continue
+            if name == "r" and concealed and child in concealed:
+                if counter is not None:
+                    counter.append(len(hidden_docx._run_text(child)))
                 continue
             if name == "p" and child is not para_elem:
                 # Nested paragraph (shouldn't survive _SKIP_SUBTREES, but
@@ -118,7 +165,7 @@ def _para_text(para_elem, footnote_refs: list) -> str:
                 walk(child)
 
     walk(para_elem)
-    return "".join(parts)
+    return _strip_invisible_runs("".join(parts), counter)
 
 
 def _body_paragraphs(dom) -> list:
@@ -483,9 +530,12 @@ def _mark_quote(text: str) -> str:
 # Footnotes
 # ---------------------------------------------------------------------------
 
-def _extract_footnotes(xml_bytes: bytes) -> dict[str, str]:
+def _extract_footnotes(xml_bytes: bytes, styles_bytes: bytes | None = None,
+                       counter: list | None = None) -> dict[str, str]:
     """Map footnote id -> text (skipping separator/continuation stubs)."""
     dom = defusedxml.minidom.parseString(xml_bytes)
+    concealed = (hidden_docx.concealed_run_nodes(dom, styles_bytes)
+                 if hidden_docx else None)
     notes = {}
     for fn in dom.getElementsByTagName("w:footnote"):
         if fn.getAttribute("w:type") in ("separator", "continuationSeparator"):
@@ -493,7 +543,8 @@ def _extract_footnotes(xml_bytes: bytes) -> dict[str, str]:
         fn_id = fn.getAttribute("w:id")
         parts = []
         for p in fn.getElementsByTagName("w:p"):
-            text = _para_text(p, footnote_refs=[]).strip()
+            text = _para_text(p, footnote_refs=[], concealed=concealed,
+                              counter=counter).strip()
             if text:
                 parts.append(text)
         if fn_id and parts:
@@ -527,8 +578,12 @@ def extract(docx_path: Path) -> tuple[str, dict]:
     footnote_refs: list[str] = []
     extracted: list[tuple[object, str]] = []
     literal_markers = 0
+    # Text that does not show on the printed page is not part of the draft.
+    concealed = (hidden_docx.concealed_run_nodes(dom, styles_bytes)
+                 if hidden_docx else None)
+    left_out: list[int] = []   # length of each concealed passage left out
     for p in paras:
-        text = _para_text(p, footnote_refs)
+        text = _para_text(p, footnote_refs, concealed, left_out)
         if _LITERAL_PARA_MARKER_RE.match(text.lstrip()):
             literal_markers += 1
         extracted.append((p, text))
@@ -582,7 +637,8 @@ def extract(docx_path: Path) -> tuple[str, dict]:
         else:
             lines.append(text.rstrip())
 
-    footnotes = _extract_footnotes(footnotes_bytes) if footnotes_bytes else {}
+    footnotes = (_extract_footnotes(footnotes_bytes, styles_bytes, left_out)
+                 if footnotes_bytes else {})
     body = "\n\n".join(lines)
     used = [fid for fid in footnote_refs if fid in footnotes]
     if used:
@@ -598,6 +654,9 @@ def extract(docx_path: Path) -> tuple[str, dict]:
         "block_quotes": block_quotes,
         "tracked_insertions": len(dom.getElementsByTagName("w:ins")),
         "tracked_deletions": len(dom.getElementsByTagName("w:del")),
+        "concealed_scan": hidden_docx is not None,
+        "concealed_runs": len(left_out),
+        "concealed_chars": sum(left_out),
     }
     return body + "\n", summary
 
@@ -635,6 +694,15 @@ def main() -> int:
           f"{summary['headings']} headings, "
           f"{summary['block_quotes']} block quotes marked)"
           f"{tracked_note}", file=sys.stderr)
+    if summary["concealed_runs"]:
+        print(f"CONCEALED TEXT: {summary['concealed_chars']} characters in "
+              f"{summary['concealed_runs']} run(s) do not show on the printed "
+              f"page and were left out of the extraction. Run hidden_scan.py "
+              f"on the draft and report the finding; do not go looking for "
+              f"the text.", file=sys.stderr)
+    elif not summary["concealed_scan"]:
+        print("note: hidden_docx.py is unavailable; the draft was not checked "
+              "for concealed text.", file=sys.stderr)
     return 0
 
 

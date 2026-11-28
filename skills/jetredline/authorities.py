@@ -485,6 +485,47 @@ def load_manifest(p) -> list[dict] | None:
     return [e for e in data if isinstance(e, dict)]
 
 
+def _scan_for_concealed_text(files: list[dict], hidden_dir: Path) -> None:
+    """Scan each inventoried PDF for concealed text (hidden_scan.py).
+
+    A supplied authority is read by the model like any other source, and its
+    ``text_sample`` travels in this inventory. Each entry gains
+    ``concealed_text`` (passages found, or None when the file could not be
+    scanned), and a sample holding a concealed passage is redacted. The
+    findings go to ``hidden_dir``; the concealed text itself is never printed.
+    """
+    try:
+        import hidden_scan
+        import hidden_text
+    except ImportError:
+        for f in files:
+            f["concealed_text"] = None
+        print("authorities: hidden_scan.py unavailable; supplied authorities "
+              "were NOT scanned for concealed text", file=sys.stderr)
+        return
+    records = []
+    for f in files:
+        record, review = hidden_scan.scan_pdf(f["path"])
+        records.append(record)
+        if not review.scanned:
+            f["concealed_text"] = None
+            continue
+        f["concealed_text"] = len(review.spans)
+        if review.spans and f.get("text_sample"):
+            f["text_sample"], _n = hidden_text.redact_concealed(
+                f["text_sample"], review)
+    hidden_scan.record_results(hidden_dir, records)
+    flagged = [f["name"] for f in files if f["concealed_text"]]
+    unscanned = [f["name"] for f in files if f["concealed_text"] is None]
+    if flagged:
+        print(f"authorities: CONCEALED TEXT in {len(flagged)} supplied "
+              f"file(s): {', '.join(flagged)}. Do not extract text from "
+              f"these; report them.", file=sys.stderr)
+    if unscanned:
+        print(f"authorities: {len(unscanned)} supplied file(s) NOT scanned "
+              f"for concealed text (not the same as clean)", file=sys.stderr)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="authorities",
                                  description=__doc__.split("\n")[0])
@@ -494,6 +535,9 @@ def main() -> int:
     p_inv.add_argument("dir", type=Path)
     p_inv.add_argument("--manifest", type=Path)
     p_inv.add_argument("--json", action="store_true")
+    p_inv.add_argument("--hidden-dir", type=Path,
+                       help="scan each PDF for concealed text and merge the "
+                            "findings into this directory (hidden_scan.py)")
 
     p_can = sub.add_parser("candidates",
                            help="draft spans that look like authority references")
@@ -513,6 +557,8 @@ def main() -> int:
 
     if a.cmd == "inventory":
         res = inventory(a.dir, manifest=load_manifest(a.manifest))
+        if a.hidden_dir:
+            _scan_for_concealed_text(res, a.hidden_dir)
         if a.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         else:

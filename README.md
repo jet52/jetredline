@@ -31,6 +31,8 @@ suggestions are machine-generated, are not authoritative, and are not legal advi
 
 Passes 1–7 run as parallel subagents where possible; each delegated pass reads its instructions from `references/pass-instructions/` rather than having them relayed through the main context. A .docx draft's text is extracted deterministically by `extract_text.py` (paragraph numbering reconstructed, footnotes preserved, tracked changes resolved to the as-accepted view, headings and block quotes marked from their Word formatting) — never transcribed by the model. After all passes complete, the pipeline collects results and produces up to two outputs: a tracked-changes .docx (Pass 2 edits become tracked insertions/deletions; other pass findings become document comments; `apply_edits.py` operates directly on the .docx ZIP archive with no unpack/pack pipeline) and a companion analysis document summarizing all findings. The analysis document is also saved as a markdown file in the working directory.
 
+Before anything is read, the draft and every supplied PDF are scanned for concealed text: text a machine reads and a person does not see (white on white, hidden-text formatting, sub-legible type, text under a shape or off the page, invisible Unicode). Concealed text is left out of what the passes read, reported at the top of the analysis document by location and kind, and reproduced only in a separate report for a person. A finding never halts the run, and a file that could not be scanned is reported as not scanned, never as clean. The PDF scan needs PyMuPDF (AGPL-licensed), which `requirements.txt` installs.
+
 ## Analysis Document
 
 The analysis document is written as markdown (`<case>-ANALYSIS.md`) and rendered to a single self-contained HTML page (`<case>-ANALYSIS.html`) beside it. The markdown is the record; the HTML is what you read.
@@ -280,6 +282,9 @@ jetredline/
 │       ├── authorities.py         # Pass 3D: inventory / candidates / match
 │       ├── pdf_page_grep.py        # Find a string in a PDF, report its page
 │       ├── pdf_text_sidecars.py    # Write <file>.txt beside each PDF once, for Passes 4 and 6
+│       ├── hidden_scan.py          # Concealed-text scan: summary for the model, report for a person
+│       ├── hidden_docx.py          # .docx detectors (hidden formatting, background colour, tiny type)
+│       ├── hidden_text.py          # PDF visibility scan (vendored from jetbriefcheck; needs PyMuPDF)
 │       ├── voice_search.py         # Run a voice file's Search: patterns on a draft
 │       ├── splitmarks.py           # PDF bookmark splitter (bundled)
 │       ├── ooxml_fixup.py          # OOXML debugging tool (not in main pipeline)

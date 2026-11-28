@@ -3,5 +3,6 @@ defusedxml
 httpx[socks]
 markdownify
 pdfplumber
+PyMuPDF>=1.24.0
 pypdf
 textstat

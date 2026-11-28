@@ -36,6 +36,25 @@ The **Substantive Concerns** section varies by `DOC_TYPE`.
 
 ### Conditional warnings (render near the top, in this order)
 
+**Concealed-text warning (conditional — render first, above every other warning, whenever `hidden-text-summary.json` reports `findings_concealed` > 0).** Build it only from the summary file; the concealed text itself never appears in this document. When findings exist, copy the report for a person beside the analysis document without reading it (`cp <TMPDIR>/hidden/hidden-text-report.md "<output-dir>/<stem>-concealed-text.md"`) and name that file here:
+
+```
+## ⚠ Concealed Text
+
+[N] passage(s) of text that a reader of the printed page cannot see were found in the documents below. Concealed text in a filing is a communication to the court that the other side cannot see, whether or not any software reads it. This review did not read or act on the concealed text: it was left out of what every pass read. What it says is reproduced, for a person to read, in `[<stem>-concealed-text.md]`.
+
+| Document | Where | How it was hidden | Length |
+|---|---|---|---|
+| [file] | [page N / paragraph N (begins: "…")] | [explanation from the summary] | [N characters] |
+```
+
+**Concealed-text coverage line (always, one line, directly under the warnings or in their place).** Exactly one of:
+
+- `**Concealed-text scan:** [N] document(s) scanned; none found.`
+- `**Concealed-text scan:** [N] document(s) scanned; see ⚠ Concealed Text.`
+- Add, when `findings_scanned_page` > 0: `[K] passage(s) of OCR text on scanned pages had nothing visible beneath them ([file], page(s) …) and were withheld from the text the passes read. These are usually faint stretches of a scan, not concealment; the pages should be looked at before relying on a "not in the record" finding for that document.`
+- Add, when `files_not_scanned` > 0 (or the scan did not run at all, as in web mode): `**Not scanned for concealed text:** [files]. Whether they contain text invisible to a reader is unknown, not ruled out.`
+
 **Source-materials warning (conditional — render whenever Step 11 found N < M).** Immediately after the Case Highlight (opinion) or before Jurisdictional Notes (memo), insert the following. Omit the section entirely when every identified input was fully ingested:
 
 ```
