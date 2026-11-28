@@ -1242,3 +1242,71 @@ class TestMarkedStructure:
         s = _MARKED.index("Yes")
         html = self._render(_MARKED, italic_spans=[(s, s + 3)])
         assert "A. <em>Yes</em>." in html
+
+
+# ---------------------------------------------------------------------------
+# A ¶ pinpoint the cited opinion does not contain
+# ---------------------------------------------------------------------------
+
+class TestMissingPinpoint:
+    def _data_for(self, tmp_path, opinion, last_para=13, gap=None):
+        from unittest.mock import patch
+        from cite_check import scan_opinion, source_path
+        with patch("jetcite.scanner.resolve_nd_opinion_urls"):
+            src = source_path("2024 ND 156", tmp_path)
+            src.parent.mkdir(parents=True, exist_ok=True)
+            src.write_text("Fiebiger v. Anderson\n\n" + "\n\n".join(
+                f"[¶{n}] Text of paragraph {n}."
+                for n in range(1, last_para + 1) if n != gap))
+            ents = scan_opinion(opinion, sources_dir=str(tmp_path))
+        paras = _split_paragraphs(opinion)
+        return _data(_build_html("t", ents, paras, "k", opinion))
+
+    def test_pin_past_the_last_paragraph_is_flagged(self, tmp_path):
+        opinion = "[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 14.\n"
+        d = next(x for x in self._data_for(tmp_path, opinion)
+                 if x["normalized"] == "2024 ND 156")
+        assert "¶ 14 is not in this opinion" in d["pin_missing"]
+        assert "ends at ¶ 13" in d["pin_missing"]
+        assert d["pin_warning"] == d["pin_missing"]
+        # No fragment: it would leave the reader at the top without a word.
+        assert "#" not in d["ndlaw_url"]
+
+    def test_pin_that_exists_is_untouched(self, tmp_path):
+        opinion = "[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 13.\n"
+        d = next(x for x in self._data_for(tmp_path, opinion)
+                 if x["normalized"] == "2024 ND 156")
+        assert d["pin_missing"] is None
+        assert d["ndlaw_url"].endswith("#p13")
+
+    def test_short_form_pin_is_checked_against_its_parent(self, tmp_path):
+        opinion = ("[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 3.\n\n"
+                   "[¶2] The rule is settled. Id. ¶ 20.\n")
+        data = self._data_for(tmp_path, opinion)
+        pin = next(x for x in data if x["pin_anchor"] == "20")
+        assert "¶ 20 is not in this opinion" in pin["pin_missing"]
+
+    def test_gap_in_the_source_numbering_proves_nothing(self, tmp_path):
+        # The cached text lost its [¶7] marker; a pin to ¶ 7 is not flagged.
+        opinion = "[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 7.\n"
+        d = next(x for x in self._data_for(tmp_path, opinion, gap=7)
+                 if x["normalized"] == "2024 ND 156")
+        assert d["pin_missing"] is None
+        assert d["ndlaw_url"].endswith("#p7")
+
+    def test_no_cached_text_means_no_finding(self):
+        from cite_check import scan_opinion
+        opinion = "[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 14.\n"
+        ents = scan_opinion(opinion, sources_dir="/tmp/nonexistent-refs")
+        data = _data(_build_html("t", ents, _split_paragraphs(opinion), "k",
+                                 opinion))
+        d = next(x for x in data if x["normalized"] == "2024 ND 156")
+        assert d["pin_missing"] is None
+        assert d["ndlaw_url"].endswith("#p14")
+
+    def test_page_carries_the_note_markup(self, tmp_path):
+        opinion = "[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 14.\n"
+        from cite_check import scan_opinion
+        html = _build_html("t", scan_opinion(opinion, sources_dir=None),
+                           _split_paragraphs(opinion), "k", opinion)
+        assert "class=\"pin-missing\"" in html and ".pin-missing {" in html

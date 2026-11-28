@@ -957,6 +957,36 @@ def _ndlaw_url(citation: str | None, pin_anchor: str | None,
     return url
 
 
+_SOURCE_PARA_RE = re.compile(r"\[¶\s*(\d+)\]")
+
+
+def _source_paragraphs(markdown: str) -> set[int]:
+    """The ¶ numbers a cached opinion's text carries as ``[¶N]`` markers."""
+    return {int(n) for n in _SOURCE_PARA_RE.findall(markdown)}
+
+
+def _missing_pin_note(pin_anchor: str | None,
+                      paras: set[int] | None) -> str | None:
+    """Say so when a ¶ pinpoint is not in the authority's own text.
+
+    A pin to ¶ 14 of an opinion that ends at ¶ 13 gives the source pane no
+    anchor to scroll to, and the reader is left at the top with nothing to
+    say the paragraph does not exist. Reported only when the cached text
+    settles it: the pin lies past the last numbered paragraph, or the text's
+    numbering runs 1..N unbroken and the pin is not in it. A text with gaps
+    in its own markers proves nothing about a paragraph inside the gap.
+    """
+    if not pin_anchor or not paras or not pin_anchor.isdigit():
+        return None
+    n, last = int(pin_anchor), max(paras)
+    if n in paras:
+        return None
+    if n > last or (n >= 1 and len(paras) == last):
+        return (f"¶ {n} is not in this opinion: its text ends at ¶ {last}. "
+                "The pinpoint cannot be shown; check the paragraph number.")
+    return None
+
+
 def _ndlaw_eligible(cite: dict, meta: dict) -> bool:
     """Whether ndlaw.org can serve this citation.
 
@@ -2012,6 +2042,11 @@ body.resizing iframe { pointer-events:none; }
   color:#8a6d1a; background:#f5edd2; border:1px solid #e3d49a;
   border-radius:4px; padding:6px 10px; margin-bottom:14px;
 }
+.pin-missing {
+  font-family:'SF Mono',monospace; font-size:12px; font-weight:600;
+  color:#5c4400; background:#f5edd2; border:2px dashed #b8860b;
+  border-radius:4px; padding:8px 12px; margin:8px;
+}
 .passage-box blockquote {
   margin:0; padding-left:14px; border-left:3px solid #d4a017;
   white-space:pre-wrap;
@@ -2614,6 +2649,12 @@ _JS = """\
         target.classList.add('pinpoint-active');
         setTimeout(function() { target.scrollIntoView({block:'center'}); }, 80);
       }
+      if (d.pin_missing) {
+        var note = document.createElement('div');
+        note.className = 'pin-missing';
+        note.textContent = '\u26a0 ' + d.pin_missing;
+        wrap.insertBefore(note, wrap.firstChild);
+      }
     }
 
     // The publisher's own text: ndcourts.gov PDF (through the PDF.js viewer
@@ -2656,7 +2697,11 @@ _JS = """\
     }
 
     function renderNdlaw() {
-      srcBody.innerHTML = '<iframe src="' + esc(d.ndlaw_url) + '"></iframe>';
+      srcBody.innerHTML =
+        (d.pin_missing
+          ? '<div class="pin-missing">&#x26a0; ' + esc(d.pin_missing) + '</div>'
+          : '') +
+        '<iframe src="' + esc(d.ndlaw_url) + '"></iframe>';
     }
 
     function renderPassage() {
@@ -3441,6 +3486,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
     # (parent_local_path) keys the same map.
     sources_map: dict[str, str] = {}  # local_path → rendered HTML
     trust_map: dict[str, dict] = {}   # local_path → cite_check.source_trust()
+    source_paras: dict[str, set[int]] = {}  # local_path → its [¶N] numbers
     for c in citations:
         for lp, exists in ((c.get("local_path"), c.get("local_exists")),
                            (c.get("parent_local_path"),
@@ -3449,6 +3495,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                 md = _read_local_markdown(lp)
                 if md:
                     sources_map[lp] = _md_to_html(md)
+                    source_paras[lp] = _source_paragraphs(md)
                     trust_map[lp] = _local_trust(lp)
 
     # Position→paragraph mapping happens on the same preprocessed text the
@@ -3528,10 +3575,14 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
         # ndlaw reading copy. Keyed on the authority (a pin/repeat entry
         # resolves to the cite it refers back to) but carrying THIS entry's
         # pinpoint, so every occurrence opens at its own ¶.
+        # A ¶ pin the authority's own text does not contain: no fragment
+        # (it would scroll nowhere) and a note in the pane instead.
+        pin_missing = _missing_pin_note(pin_anchor, source_paras.get(lp))
         ndlaw_url = None
         if ndlaw_base and _ndlaw_eligible(c, meta):
-            ndlaw_url = _ndlaw_url(authority, pin_anchor, ndlaw_base,
-                                   page_anchor=page_anchor)
+            ndlaw_url = _ndlaw_url(authority,
+                                   None if pin_missing else pin_anchor,
+                                   ndlaw_base, page_anchor=page_anchor)
         # Local-PDF authority (an obscure source dropped as a PDF in the
         # project dir, declared in sources-meta): same viewer treatment as
         # record items, surfaced as its own source-pane mode.
@@ -3587,7 +3638,8 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             "position": c.get("position"),
             "is_repeat": bool(c.get("is_repeat")),
             "parent_normalized": parent_norm,
-            "pin_warning": c.get("pin_warning"),
+            "pin_warning": c.get("pin_warning") or pin_missing,
+            "pin_missing": pin_missing,
             "parallel_cite": c.get("parallel_cite"),
             "parallel_status": c.get("parallel_status"),
             "parallel_detail": c.get("parallel_detail"),
