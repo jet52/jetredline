@@ -96,6 +96,39 @@ class TestCandidates:
         assert any("Journal of the Constitutional Convention" in c["text"]
                    for c in got)
 
+    # References recognizable on their face (the 4.28.0 run surfaced none
+    # of these: the prose filter rejected them or no pattern fit).
+    @pytest.mark.parametrize("text,expected", [
+        ("That is the majority rule. See P.G. Guthrie, Annotation, Validity "
+         "of Voting Agreements, 16 A.L.R.3d 1274 (1967).",
+         "See P.G. Guthrie, Annotation, Validity of Voting Agreements, "
+         "16 A.L.R.3d 1274 (1967)"),
+        ("See also 45 A.L.R. Fed. 2d 101.", "45 A.L.R. Fed. 2d 101"),
+        ("The term means a gift by will. Black\u2019s Law Dictionary 186 "
+         "(12th ed. 2024).", "Black\u2019s Law Dictionary 186 (12th ed. 2024)"),
+        ("It is settled. 1 Thomas M. Cooley, Constitutional Limitations 124 "
+         "(8th ed. 1927).",
+         "1 Thomas M. Cooley, Constitutional Limitations 124 (8th ed. 1927)"),
+        ("See Restatement (Second) of Trusts \u00a7 2 cmt. a (1959).",
+         "Restatement (Second) of Trusts \u00a7 2 cmt. a (1959)"),
+    ])
+    def test_face_value_references_surface(self, text, expected):
+        assert expected in [c["text"] for c in candidates_from_draft(text)]
+
+    def test_annotation_and_its_alr_cite_are_one_candidate(self):
+        text = ("See P.G. Guthrie, Annotation, Validity of Voting Agreements, "
+                "16 A.L.R.3d 1274 (1967).")
+        assert len(candidates_from_draft(text)) == 1
+
+    def test_face_value_reference_claimed_by_jetcite_is_skipped(self):
+        text = "See 45 A.L.R. Fed. 2d 101."
+        assert candidates_from_draft(text, claimed_spans=[(4, 25)]) == []
+
+    def test_ordinary_prose_still_yields_nothing(self):
+        text = ("The district court found the trust valid and the plaintiff "
+                "appealed. We review the findings for clear error.")
+        assert candidates_from_draft(text) == []
+
     def test_skips_spans_jetcite_already_claimed(self):
         text = "See Smith v. Jones, 100 N.W.2d 1 (N.D. 1960)."
         claimed = [(4, len(text) - 1)]

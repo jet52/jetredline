@@ -187,6 +187,51 @@ _REF_PATTERNS = (
 )
 
 
+# Forms that are references on their face. They skip the prose filter below,
+# which counts capitalized words: "16 A.L.R.3d 1274" has one in three and was
+# thrown out as a sentence, and a dictionary or treatise cite ends in an
+# edition parenthetical the title pattern above does not accept. Found on the
+# first full run of Pass 3D, where an A.L.R. annotation (the source for a
+# "majority rule" claim) and a Black's Law Dictionary cite both surfaced as
+# zero candidates.
+_ALR = (r"\d{1,3}\s+A\.\s?L\.\s?R\.(?:\s?Fed\.)?(?:\s?\d(?:d|th|st|nd|rd))?"
+        r"\s+\d{1,5}")
+_STRONG_PATTERNS = (
+    # "P.G. Guthrie, Annotation, <title>, 16 A.L.R.3d 1274 (1967)"
+    ("annotation", re.compile(
+        rf"(?:(?:[A-Z][\w.'’\-]*\s+){{1,5}}[A-Z][\w.'’\-]*,\s+)?Annotation,\s+"
+        rf"[^;\n]{{5,300}}?{_ALR}(?:\s*\(\d{{4}}\))?")),
+    # A bare A.L.R. cite: "45 A.L.R. Fed. 2d 101 (2010)"
+    ("alr", re.compile(rf"\b{_ALR}(?:\s*\(\d{{4}}\))?")),
+    # Anything closed by an edition parenthetical: "Black's Law Dictionary
+    # 186 (12th ed. 2024)", "1 Thomas M. Cooley, Constitutional Limitations
+    # 124 (8th ed. 1927)", "3 Scott on Trusts § 12.1 (5th ed. 2006)"
+    ("edition", re.compile(
+        r"(?:\b\d{1,3}\s+)?[A-Z][^;()\n]{3,160}?"
+        r"\((?:[^()\n]{0,30}\s)?(?:\d{1,2}(?:st|nd|rd|th|d)|rev\.)\s+ed\."
+        r"[^()\n]{0,25}\d{4}\)")),
+    # "Restatement (Second) of Trusts § 2 cmt. a (1959)"
+    ("restatement", re.compile(
+        r"Restatement\s+\((?:First|Second|Third|Fourth)\)\s+of\s+"
+        r"(?:the\s+)?[A-Z][\w&’']*(?:[ ,:]+(?:[A-Z][\w&’']*|of|and|the|to|in))*"
+        r"(?:\s*§+\s*[\d.]+[A-Za-z]*)?(?:\s+cmt\.\s+\w+)?"
+        r"(?:\s*\([^()\n]{0,40}\d{4}\))?")),
+)
+
+# A sentence that ends before the reference begins: a word of three or more
+# lowercase letters, then a full stop. Initials and abbreviations ("M.",
+# "Am.", "L.") are shorter or capitalized and do not qualify.
+_SENTENCE_END_RE = re.compile(r"[a-z]{3,}[”\"’')\]]*[.:]\s+(?=[A-Z0-9“\"])")
+
+
+def _trim_to_reference(text: str, a: int, b: int) -> int:
+    """Start of the reference inside text[a:b], past any earlier sentence."""
+    last = None
+    for m in _SENTENCE_END_RE.finditer(text, a, b):
+        last = m
+    return last.end() if last else a
+
+
 def candidates_from_draft(text: str,
                           claimed_spans: list[tuple[int, int]] | None = None,
                           italic_spans: list[tuple[int, int]] | None = None
@@ -218,6 +263,26 @@ def candidates_from_draft(text: str,
                 continue
             seen.add((a, b))
             out.append({"start": a, "end": b, "text": frag, "signal": "pattern"})
+
+    # Reference forms recognized on their face. Longest first, so a span
+    # inside one already kept (the A.L.R. cite inside its annotation) is not
+    # listed twice.
+    strong: list[tuple[int, int]] = []
+    for _name, pat in _STRONG_PATTERNS:
+        for m in pat.finditer(text):
+            a = _trim_to_reference(text, m.start(), m.end())
+            strong.append((a, m.end()))
+    strong.sort(key=lambda ab: (ab[0] - ab[1], ab[0]))
+    kept: list[tuple[int, int]] = []
+    for a, b in strong:
+        if overlaps_claimed(a, b) or (a, b) in seen:
+            continue
+        if any(ka <= a and b <= kb for ka, kb in kept):
+            continue
+        kept.append((a, b))
+        seen.add((a, b))
+        out.append({"start": a, "end": b, "text": text[a:b].strip(),
+                    "signal": "pattern"})
 
     # Italic runs recovered from the .docx are a strong signal: titles of works
     # are italicized, and jetcite claimed the ones that were case names.
