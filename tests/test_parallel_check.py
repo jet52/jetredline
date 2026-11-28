@@ -81,6 +81,20 @@ class TestBuildGroups:
         assert len(groups) == 1
         assert sorted(groups[0]) == ["10 N.W.3d 500", "2024 ND 156"]
 
+    def test_pin_page_between_members_still_groups_all_three(self):
+        # End to end through the scanner: a pin page sits between the first
+        # reporter and its parallels. jetcite once stopped the parallel chain
+        # at the pin, leaving U.S. unlinked from S. Ct. and L. Ed. 2d.
+        from unittest.mock import patch
+        from cite_check import scan_opinion
+        text = ("[¶1] See Whalen v. United States, 445 U.S. 684, 691, "
+                "100 S. Ct. 1432, 63 L. Ed. 2d 715 (1980).\n")
+        with patch("jetcite.scanner.resolve_nd_opinion_urls"):
+            groups = build_groups(scan_opinion(text))
+        assert len(groups) == 1
+        assert set(groups[0]) == {"445 U.S. 684", "100 S. Ct. 1432",
+                                  "63 L. Ed. 2d 715"}
+
     def test_two_independent_groups(self):
         ents = [ent("445 U.S. 684", "100 S. Ct. 1432"),
                 ent("100 S. Ct. 1432", "445 U.S. 684"),
