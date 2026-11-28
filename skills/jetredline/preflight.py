@@ -17,6 +17,10 @@ Probes:
                      here cannot drift from the code that fetches).
                      Out-of-state hosts are skipped unless --all.
 
+  CourtListener      Not a probe: whether an API token is set
+                     (COURTLISTENER_TOKEN). Without one the parallel-cite
+                     check cannot ask about federal or out-of-state reporters.
+
 Any HTTP response counts as reachable: the question is egress, not whether a
 particular page exists. Failures are classified -- `blocked` (the proxy
 refused CONNECT: an allowlist gap), `dns`, `timeout`, `tls`, `network`, and
@@ -177,6 +181,26 @@ def run(timeout: float = 8.0, include_all: bool = False,
     return results
 
 
+def courtlistener_token_warning(environ=None) -> str | None:
+    """A PREFLIGHT warn line when no CourtListener API token is set.
+
+    Not a network probe. CourtListener's search API answers only
+    authenticated requests, and cite_review.py's parallel-citation check
+    asks it about federal and out-of-state reporters; without a token those
+    groups come back "unverified" (never "wrong"). The CourtListener MCP
+    connector that Pass 3B uses is a separate channel and is unaffected.
+    """
+    import os
+    env = os.environ if environ is None else environ
+    if env.get("COURTLISTENER_TOKEN") or env.get("COURTLISTENER_API_KEY"):
+        return None
+    return ("PREFLIGHT warn www.courtlistener.com no-token -- parallel "
+            "citations to federal and out-of-state reporters cannot be "
+            "checked and will show as unverified on the citation review "
+            "page. Set COURTLISTENER_TOKEN (a free API token from "
+            "courtlistener.com) in the environment.")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--timeout", type=float, default=8.0,
@@ -201,6 +225,10 @@ def main(argv: list[str] | None = None) -> int:
         # probe_host; for ndlaw it means the server answered but not as MCP.
         print(f"PREFLIGHT warn {r['host']} {r['kind']} -- "
               f"{r['loss']}. {r['fix']}".rstrip())
+    token_warning = courtlistener_token_warning()
+    if token_warning:
+        warnings += 1
+        print(token_warning)
     print(f"PREFLIGHT_SUMMARY warnings={warnings}")
     return 0
 

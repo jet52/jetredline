@@ -83,11 +83,23 @@ def test_out_of_state_hosts_skipped_unless_all(monkeypatch):
 def test_main_reports_each_warning_and_exits_zero(monkeypatch, capsys):
     fake_probes(monkeypatch, {"ndlaw.org", "www.ndcourts.gov"})
     monkeypatch.setattr(P, "load_registry", lambda: REG)
+    monkeypatch.setenv("COURTLISTENER_TOKEN", "set-for-this-test")
     assert P.main([]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("PREFLIGHT warn ndlaw.org blocked -- ")
     assert "*.ndcourts.gov" in out[1]
     assert out[-1] == "PREFLIGHT_SUMMARY warnings=2"
+
+
+def test_main_counts_a_missing_courtlistener_token(monkeypatch, capsys):
+    fake_probes(monkeypatch, set())
+    monkeypatch.setattr(P, "load_registry", lambda: REG)
+    monkeypatch.delenv("COURTLISTENER_TOKEN", raising=False)
+    monkeypatch.delenv("COURTLISTENER_API_KEY", raising=False)
+    assert P.main([]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-2].startswith("PREFLIGHT warn www.courtlistener.com no-token")
+    assert out[-1] == "PREFLIGHT_SUMMARY warnings=1"
 
 
 def test_main_never_raises(monkeypatch, capsys):
@@ -147,3 +159,16 @@ def test_blocked_public_server_names_the_fix(monkeypatch, no_env):
         ndlaw_export._pick_backend(args())
     msg = str(ei.value)
     assert "blocked" in msg and "`*.ndlaw.org`" in msg
+
+
+# --- CourtListener token (a credential check, not a probe) ------------------
+
+def test_missing_courtlistener_token_warns():
+    line = P.courtlistener_token_warning({})
+    assert line.startswith("PREFLIGHT warn www.courtlistener.com no-token")
+    assert "COURTLISTENER_TOKEN" in line and "unverified" in line
+
+
+def test_either_token_variable_silences_it():
+    assert P.courtlistener_token_warning({"COURTLISTENER_TOKEN": "x"}) is None
+    assert P.courtlistener_token_warning({"COURTLISTENER_API_KEY": "x"}) is None

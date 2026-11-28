@@ -334,6 +334,8 @@ jetredline/
 
 jetcite resolves and verifies citations against official-source domains (ndcourts.gov, courtlistener.com, etc.). Sandboxed Claude environments (Cowork, Claude Code) block outbound traffic to non-allowlisted hosts, which silently degrades ND opinion links to a search URL rather than the direct PDF. Add the domains listed in [`skills/jetredline/lib/jetcite/NETWORK.md`](skills/jetredline/lib/jetcite/NETWORK.md) to the egress allowlist (Cowork: sandbox settings → **Allow network egress** → **Additional allowed domains**; Claude Code: `sandbox.network.allowedDomains`), then start a new session. Also add **`ndlaw.org` and `*.ndlaw.org`** — two entries, since the wildcard does not cover the apex. The citation-review step pulls ND opinion text from the public ndlaw server at `https://ndlaw.org/mcp`; without it, that text has to be scribed through the model. Each run starts with `preflight.py`, which names any blocked host and the entry to add.
 
+**CourtListener token.** The citation review page checks that parallel citations belong to one case. For federal and out-of-state reporters it asks CourtListener's search API, which answers only authenticated requests. Set `COURTLISTENER_TOKEN` (a free API token from courtlistener.com) in the environment that runs the skill. Without it those groups show as unverified, with the reason, and the Step 0 preflight says so. North Dakota citations are checked against the ndlaw corpus and need no token. The CourtListener MCP connector used for citation verification is separate and unaffected.
+
 ## Contributing
 
 On a fresh clone, activate the local pre-push sensitive-content check:

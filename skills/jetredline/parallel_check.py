@@ -25,6 +25,14 @@ the commonest cite class in this tool.  So a negative counts only from a
 source that claims the reporter in question; every other absence is silence,
 and silence yields "unverified" — never "wrong".
 
+Out-of-state reporters (Ill. 2d, N.E.2d, P.3d, ...) have no authoritative
+source here, but CourtListener often carries both halves of such a pairing on
+one case.  It is asked as a *corroborating* source for them: when its record
+of one member lists every other member, the group is consistent.  It can only
+confirm.  When it does not list the pairing the group stays "unverified" --
+CourtListener holds many state cases as two records, one per reporter, so its
+silence, and even two different-looking records, prove nothing.
+
 Offline, or with no backend reachable, every group is "unverified": the
 collapse still happens (as it always has) but is badged, so nobody reads a
 short queue as a checked one.
@@ -69,6 +77,11 @@ _FED_PATTERNS = (
     re.compile(r"^\d+\s+F\.(?:\s?[234]d|\s?4th)?\s+\d+$", re.I),      # 410 F.3d 438
     re.compile(r"^\d+\s+F\.\s?Supp\.(?:\s?[23]d)?\s+\d+$", re.I),     # 900 F. Supp. 2d 1
 )
+
+# "174 Ill. 2d 433", "675 N.E.2d 89", "162 N.E. 99", "45 P.3d 1000"
+_REPORTER_SHAPE_RE = re.compile(
+    r"^\d{1,4}\s+[A-Z][A-Za-z0-9.&' ]{0,24}?\s+\d{1,5}$")
+
 
 def fold(cite: str | None) -> str:
     """Comparison key: case- and punctuation-insensitive.
@@ -174,6 +187,17 @@ def build_groups(citations: list[dict]) -> list[list[str]]:
 # Resolvers
 # ---------------------------------------------------------------------------
 
+class SourceUnavailable(Exception):
+    """A source could not be asked: no credentials, refused, timed out.
+
+    Distinct from "asked, and it has no such citation". Only the second is a
+    finding. A refused request once came back from ``lookup`` as None, which
+    reads as "not found": with CourtListener's API closed to anonymous
+    requests, every federal parallel group in a draft would have been flagged
+    "not located in CourtListener".
+    """
+
+
 class Resolver:
     """Resolves a citation to a case identity, for reporters it claims.
 
@@ -185,6 +209,12 @@ class Resolver:
 
     def claims(self, cite: str) -> bool:          # pragma: no cover - iface
         raise NotImplementedError
+
+    def corroborates(self, cite: str) -> bool:
+        """True when this source may *confirm* a pairing for ``cite`` without
+        being authoritative for its reporter.  A confirmation from such a
+        source counts; its silence or disagreement never does."""
+        return False
 
     def lookup(self, cite: str) -> dict | None:   # pragma: no cover - iface
         raise NotImplementedError
@@ -223,8 +253,8 @@ class NdResolver(Resolver):
     def lookup(self, cite: str) -> dict | None:
         try:
             rec = self._backend.lookup_meta(cite)
-        except Exception:
-            return None
+        except Exception as exc:
+            raise SourceUnavailable(f"lookup failed ({exc})") from exc
         if not rec:
             return None
         return {"case_name": rec.get("case_name"),
@@ -241,31 +271,62 @@ class CourtListenerResolver(Resolver):
     """CourtListener's search API — federal reporters only.
 
     Deliberately *not* claiming ND: its ND coverage carries no N.W. parallels,
-    so its silence there is a gap, not a finding.  Uses only the anonymous
-    search endpoint (no token; full text is never requested).
+    so its silence there is a gap, not a finding.  Uses only the search
+    endpoint (full text is never requested).
+
+    The API requires a token: anonymous requests, which this resolver was
+    written against, were answering 401 by 2026-11-28. Set COURTLISTENER_TOKEN or COURTLISTENER_API_KEY, the
+    same variables jetcite reads. Without one, or when the service refuses or
+    cannot be reached, ``lookup`` raises SourceUnavailable and the group is
+    "unverified" with the reason, never "not found". After one such failure
+    the resolver stops asking for the rest of the run.
     """
 
     name = "CourtListener"
     BASE = "https://www.courtlistener.com/api/rest/v4/search/"
 
-    def __init__(self, timeout: float = 20.0):
+    def __init__(self, timeout: float = 20.0, token: str | None = None):
+        import os
         self.timeout = timeout
+        self.token = (token or os.environ.get("COURTLISTENER_TOKEN")
+                      or os.environ.get("COURTLISTENER_API_KEY"))
+        self._down: str | None = None
 
     def claims(self, cite: str) -> bool:
         return _matches(cite, _FED_PATTERNS)
 
+    def corroborates(self, cite: str) -> bool:
+        # Any other volume-reporter-page cite outside North Dakota: the
+        # out-of-state reporters, official and regional.
+        return (bool(_REPORTER_SHAPE_RE.match(_norm(cite)))
+                and not _matches(cite, _FED_PATTERNS)
+                and not _matches(cite, _ND_PATTERNS))
+
     def lookup(self, cite: str) -> dict | None:
         qs = urllib.parse.urlencode({"q": f'citation:("{_norm(cite)}")',
                                      "type": "o"})
-        req = urllib.request.Request(
-            f"{self.BASE}?{qs}",
-            headers={"User-Agent": "jetredline-parallel-check/1.0",
-                     "Accept": "application/json"})
+        if self._down:
+            raise SourceUnavailable(self._down)
+        headers = {"User-Agent": "jetredline-parallel-check/1.0",
+                   "Accept": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Token {self.token}"
+        req = urllib.request.Request(f"{self.BASE}?{qs}", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 data = json.load(resp)
-        except Exception:
-            return None
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code in (401, 403):
+                self._down = (
+                    f"HTTP {code}: "
+                    + ("the token was refused" if self.token else
+                       "an API token is required (set COURTLISTENER_TOKEN)"))
+            elif code == 429:
+                self._down = "HTTP 429: rate limited"
+            else:
+                self._down = f"request failed ({type(exc).__name__})"
+            raise SourceUnavailable(self._down) from exc
         if not data.get("count"):
             return None
         top = data["results"][0]
@@ -305,6 +366,31 @@ def _resolver_for(cite: str, resolvers: list[Resolver]) -> Resolver | None:
     return None
 
 
+def _corroborate(members: list[str], need: set[str],
+                 resolvers: list[Resolver], cache: dict):
+    """Ask corroborating sources whether one case carries every cite in
+    ``need`` (folded).  Returns ``(record, resolver)`` on a confirmation,
+    else ``(None, None)``.  Never a negative: see the module docstring."""
+    for m in members:
+        for r in resolvers:
+            if not r.corroborates(m):
+                continue
+            key = ("corroborate", r.name, fold(m))
+            if key not in cache:
+                try:
+                    cache[key] = r.lookup(m)
+                except SourceUnavailable as exc:
+                    cache.setdefault("__unavailable__", {})[r.name] = str(exc)
+                    cache[key] = None
+            rec = cache[key]
+            if not rec:
+                continue
+            listed = {fold(c) for c in rec.get("citations") or []} | {fold(m)}
+            if need <= listed:
+                return rec, r
+    return None, None
+
+
 def check_group(members: list[str], resolvers: list[Resolver],
                 cache: dict | None = None) -> Verdict:
     """Resolve a parallel group and judge whether its members agree.
@@ -314,12 +400,26 @@ def check_group(members: list[str], resolvers: list[Resolver],
     """
     cache = {} if cache is None else cache
 
+    down: dict = cache.setdefault("__unavailable__", {})
+
     def resolve(cite: str):
         key = fold(cite)
         if key not in cache:
             r = _resolver_for(cite, resolvers)
-            cache[key] = (r, r.lookup(cite) if r else None)
+            rec = None
+            if r is not None:
+                try:
+                    rec = r.lookup(cite)
+                except SourceUnavailable as exc:
+                    # Could not ask: as if no source spoke to this reporter.
+                    down[r.name] = str(exc)
+                    r = None
+            cache[key] = (r, rec)
         return cache[key]
+
+    def down_note() -> str:
+        return "; ".join(f"{name} unavailable: {why}"
+                         for name, why in down.items())
 
     anchor = anchor_rec = anchor_res = None
     for m in members:
@@ -332,15 +432,30 @@ def check_group(members: list[str], resolvers: list[Resolver],
         # Nothing resolvable. If a claiming resolver actively said "no such
         # citation" for every member it claims, that is a finding; otherwise
         # it is silence.
-        claimed = [(m, _resolver_for(m, resolvers)) for m in members]
+        claimed = [(m, resolve(m)[0]) for m in members]
         denied = [(m, r) for m, r in claimed if r is not None]
         if denied:
             names = ", ".join(m for m, _ in denied)
             src = denied[0][1].name
             return Verdict(NOT_FOUND, members, source=src,
                            detail=f"not located in {src}: {names}")
+        rec, r = _corroborate(members, {fold(m) for m in members},
+                              resolvers, cache)
+        if rec:
+            return Verdict(
+                CONSISTENT, members, case_name=rec.get("case_name"),
+                source=r.name, confirmed=list(members),
+                detail=f"{len(members)} parallel cites, listed together by "
+                       f"{r.name} (which is not the official source for "
+                       f"these reporters)")
+        if down:
+            return Verdict(UNVERIFIED, members, detail=down_note())
+        asked = any(r.corroborates(m) for m in members for r in resolvers)
         return Verdict(UNVERIFIED, members,
-                       detail="no source available for these reporters")
+                       detail=("no authoritative source for these reporters; "
+                               "CourtListener does not list them together"
+                               if asked else
+                               "no source available for these reporters"))
 
     anchor_cites = list(anchor_rec.get("citations") or [])
     known = {fold(c) for c in anchor_cites}
@@ -388,8 +503,21 @@ def check_group(members: list[str], resolvers: list[Resolver],
         return Verdict(MISMATCH, members, case_name=anchor_rec.get("case_name"),
                        source=src_name, confirmed=confirmed,
                        detail=lead + ", but " + "; ".join(d for _, d in bad))
+    if unconfirmed:
+        # No authoritative source speaks to these members' reporters. A
+        # corroborating source may still list each on the anchor's case.
+        still = []
+        for m in unconfirmed:
+            # need=set(): any record for m; it confirms only if that record
+            # also carries a cite the anchor's case is known by.
+            rec, _r = _corroborate([m], set(), resolvers, cache)
+            listed = {fold(c) for c in (rec or {}).get("citations") or []}
+            (confirmed if listed & known else still).append(m)
+        unconfirmed = still
     if gaps or unconfirmed:
         parts = list(gaps) + [f"no source for {m}" for m in unconfirmed]
+        if down and unconfirmed:
+            parts.append(down_note())
         return Verdict(UNVERIFIED, members, case_name=anchor_rec.get("case_name"),
                        source=src_name, confirmed=confirmed,
                        detail="; ".join(parts))

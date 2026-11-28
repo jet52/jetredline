@@ -3,6 +3,7 @@
 import pytest
 
 from parallel_check import (
+    SourceUnavailable,
     CONSISTENT,
     MISMATCH,
     NOT_FOUND,
@@ -276,3 +277,144 @@ class TestAliasCycle:
             [dict(c) for c in self.CYCLE], verdicts)
         assert len(kept) == 2
         assert all(c["parallel_status"] == MISMATCH for c in kept)
+
+
+# ---------------------------------------------------------------------------
+# Out-of-state pairs: CourtListener may confirm, and may never deny
+# ---------------------------------------------------------------------------
+
+class Corroborator(FakeResolver):
+    """Claims nothing; corroborates whatever is in ``scope``."""
+
+    def __init__(self, name, scope, table):
+        super().__init__(name, claimed=[], table=table)
+        self._scope = {fold(c) for c in scope}
+
+    def corroborates(self, cite):
+        return fold(cite) in self._scope
+
+
+ILL = {"case_name": "People v. Doe",
+       "citations": ["174 Ill. 2d 433", "675 N.E.2d 89"]}
+
+
+class TestCorroboration:
+    PAIR = ["174 Ill. 2d 433", "675 N.E.2d 89"]
+
+    def test_pair_listed_together_is_consistent(self):
+        cl = Corroborator("CourtListener", self.PAIR, {"675 N.E.2d 89": ILL})
+        v = check_group(self.PAIR, [cl])
+        assert v.status == CONSISTENT
+        assert v.source == "CourtListener"
+        assert "not the official source" in v.detail
+        assert v.case_name == "People v. Doe"
+
+    def test_silence_stays_unverified(self):
+        cl = Corroborator("CourtListener", self.PAIR, {})
+        v = check_group(self.PAIR, [cl])
+        assert v.status == UNVERIFIED
+        assert "does not list them together" in v.detail
+
+    def test_two_records_that_do_not_overlap_are_not_a_mismatch(self):
+        # CourtListener holds many state cases as one record per reporter.
+        cl = Corroborator("CourtListener", self.PAIR, {
+            "174 Ill. 2d 433": {"case_name": "People v. Doe",
+                                "citations": ["174 Ill. 2d 433"]},
+            "675 N.E.2d 89": {"case_name": "People v. Doe (N.E.)",
+                              "citations": ["675 N.E.2d 89"]}})
+        assert check_group(self.PAIR, [cl]).status == UNVERIFIED
+
+    def test_no_corroborating_source_keeps_the_old_wording(self):
+        v = check_group(self.PAIR, [])
+        assert v.status == UNVERIFIED
+        assert v.detail == "no source available for these reporters"
+
+    def test_unclaimed_member_beside_an_authoritative_anchor(self):
+        fed = FakeResolver("CourtListener", ["445 U.S. 684"],
+                           {"445 U.S. 684": WHALEN})
+        cl = Corroborator("CL", ["27 Fla. L. Weekly 100"], {
+            "27 Fla. L. Weekly 100": {"case_name": "Whalen",
+                                      "citations": ["445 U.S. 684",
+                                                    "27 Fla. L. Weekly 100"]}})
+        v = check_group(["445 U.S. 684", "27 Fla. L. Weekly 100"], [fed, cl])
+        assert v.status == CONSISTENT
+        assert "27 Fla. L. Weekly 100" in v.confirmed
+
+    def test_real_resolver_scope(self):
+        from parallel_check import CourtListenerResolver
+        r = CourtListenerResolver()
+        for cite in ("174 Ill. 2d 433", "675 N.E.2d 89", "162 N.E. 99",
+                     "45 P.3d 1000", "248 N.Y. 339"):
+            assert r.corroborates(cite) and not r.claims(cite), cite
+        for cite in ("445 U.S. 684", "410 F.3d 438", "2020 ND 30",
+                     "938 N.W.2d 897", "N.D.C.C. § 1-02-02", "Rule 60"):
+            assert not r.corroborates(cite), cite
+
+
+# ---------------------------------------------------------------------------
+# A source that could not be asked is silence, never "not found"
+# ---------------------------------------------------------------------------
+
+class Refusing(FakeResolver):
+    def lookup(self, cite):
+        self.calls.append(cite)
+        raise SourceUnavailable("HTTP 401: an API token is required")
+
+
+class TestSourceUnavailable:
+    TRIO = ["445 U.S. 684", "100 S. Ct. 1432", "63 L. Ed. 2d 715"]
+
+    def test_refused_source_is_unverified_with_the_reason(self):
+        cl = Refusing("CourtListener", self.TRIO, {})
+        v = check_group(self.TRIO, [cl])
+        assert v.status == UNVERIFIED
+        assert not v.blocks_collapse
+        assert "CourtListener unavailable: HTTP 401" in v.detail
+
+    def test_asked_and_absent_is_still_not_found(self):
+        cl = FakeResolver("CourtListener", self.TRIO, {})
+        assert check_group(self.TRIO, [cl]).status == NOT_FOUND
+
+    def test_nd_anchor_survives_a_refused_second_source(self):
+        nd = FakeResolver("ndlaw", ["2020 ND 30", "938 N.W.2d 897"], {
+            "2020 ND 30": {"case_name": "State v. Doe",
+                           "citations": ["2020 ND 30", "938 N.W.2d 897"]}})
+        cl = Refusing("CourtListener", ["445 U.S. 684"], {})
+        v = check_group(["2020 ND 30", "938 N.W.2d 897"], [nd, cl])
+        assert v.status == CONSISTENT
+
+    def test_real_resolver_raises_on_401_and_then_stops_asking(self, monkeypatch):
+        import urllib.error
+        import parallel_check as P
+        calls = []
+
+        def refuse(req, timeout=None):
+            calls.append(req)
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+
+        monkeypatch.setattr(P.urllib.request, "urlopen", refuse)
+        monkeypatch.delenv("COURTLISTENER_TOKEN", raising=False)
+        monkeypatch.delenv("COURTLISTENER_API_KEY", raising=False)
+        r = P.CourtListenerResolver()
+        for _ in range(3):
+            with pytest.raises(SourceUnavailable, match="API token is required"):
+                r.lookup("445 U.S. 684")
+        assert len(calls) == 1
+        v = check_group(self.TRIO, [P.CourtListenerResolver()])
+        assert v.status == UNVERIFIED and "set COURTLISTENER_TOKEN" in v.detail
+
+    def test_token_is_sent_when_set(self, monkeypatch):
+        import io
+        import parallel_check as P
+        seen = {}
+
+        def answer(req, timeout=None):
+            seen["auth"] = req.get_header("Authorization")
+            return io.BytesIO(b'{"count": 1, "results": [{"caseName": "Whalen",'
+                              b' "citation": ["445 U.S. 684", "100 S. Ct. 1432"]}]}')
+
+        monkeypatch.setattr(P.urllib.request, "urlopen", answer)
+        monkeypatch.setenv("COURTLISTENER_TOKEN", "test-token-value")
+        rec = P.CourtListenerResolver().lookup("445 U.S. 684")
+        assert seen["auth"] == "Token test-token-value"
+        assert rec["citations"] == ["445 U.S. 684", "100 S. Ct. 1432"]
