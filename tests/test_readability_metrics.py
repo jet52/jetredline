@@ -152,3 +152,41 @@ def test_json_output_is_utf8_whatever_the_console_is():
         assert any("–" in r for r in ranges), ranges
     finally:
         sample.unlink(missing_ok=True)
+
+
+# --- structure markers from extract_text.py ----------------------------------
+
+_BODY = ("The district court found the facts. It applied the statute to them. "
+         "We review that application for an abuse of discretion.")
+
+
+def _marked_and_plain():
+    marked = "\n".join([
+        "IN THE SUPREME COURT", "",
+        "# I", "", f"[¶1] {_BODY}", "",
+        "> A person who appeals must file a notice.", "",
+        "## A", "", f"[¶2] {_BODY}", "",
+        "# STANDARD OF REVIEW", "", f"[¶3] {_BODY}", "",
+    ])
+    plain = "\n".join(
+        line[2:] if line.startswith("> ") else line.lstrip("# ")
+        for line in marked.split("\n"))
+    return marked, plain
+
+
+def test_marked_headings_open_sections():
+    marked, _ = _marked_and_plain()
+    names = [s["name"] for s in R.detect_sections(marked)]
+    assert names == ["IN THE SUPREME COURT", "I", "A", "STANDARD OF REVIEW"]
+
+
+def test_block_quote_line_is_never_a_heading():
+    text = "# I\n\n[¶1] Text.\n\n> A.\n\n> CONCLUSION\n\n[¶2] More.\n"
+    assert [s["name"] for s in R.detect_sections(text)] == ["I"]
+
+
+def test_markers_do_not_change_the_metrics():
+    marked, plain = _marked_and_plain()
+    assert R.analyze_document(marked)["overall"] == \
+        R.analyze_document(plain)["overall"]
+    assert R.strip_structure_markers(marked) == plain

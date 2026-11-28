@@ -36,6 +36,8 @@ Gather Pass 2 edits (style/grammar), Pass 3A edits (citation format), Pass 5 edi
 ```
 Write this JSON to `<TMPDIR>/edits.json`.
 
+**Extraction markers.** `extract_text.py` marks headings (`# I`, `## A`) and block-quote lines (`> `) in the markdown. They are not in the .docx: keep them out of `old`, `new`, and `anchor`. `apply_edits.py` strips a leading marker copied by mistake when the text as written matches no paragraph, but a marker in the middle of a span still fails.
+
 **Span width.** `old` and `new` are applied literally: the tracked deletion covers exactly `old` and the insertion covers exactly `new`. Use the **shortest span that is unique within its paragraph** — a phrase or clause, not the surrounding sentence — so the strikethrough covers only what actually changed. If `old` turns out to repeat within its paragraph, the first occurrence is edited and the result carries `"matches": N`; lengthen the span and re-run if that picked the wrong one.
 
 **Comments are optional.** Attach `comment` only when a reader might question the change. Omit it when the diff is self-evident (`and/or` → `or`, an added Oxford comma, a cut throat-clearer). Repeated boilerplate comments on mechanical edits make the redline slower to review, not faster.

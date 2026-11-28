@@ -335,6 +335,21 @@ _ROMAN_PATTERN = re.compile(
 )
 
 
+# Structure markers written by extract_text.py: "# I" / "## A" on a
+# heading-styled paragraph, "> " before each line of a block quote.
+_MD_HEADING_RE = re.compile(r'^#{1,6}[ \t]+(\S.*)$')
+_MD_MARKER_RE = re.compile(r'(?m)^[ \t]*(?:#{1,6}|>)[ \t]*')
+
+
+def strip_structure_markers(text: str) -> str:
+    """Remove extract_text.py's heading and block-quote markers.
+
+    The metrics count words and sentences; a bare ``#`` or ``>`` token is
+    neither, and must not change a score from what the draft's own text gives.
+    """
+    return _MD_MARKER_RE.sub('', text)
+
+
 def detect_sections(text: str) -> list[dict]:
     """Detect document sections and their paragraph ranges.
 
@@ -362,6 +377,16 @@ def detect_sections(text: str) -> list[dict]:
     for i, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
+            continue
+
+        # A heading marked by extract_text.py from the paragraph's Word style.
+        # Authoritative: no guessing from the shape of the text.
+        md = _MD_HEADING_RE.match(stripped)
+        if md:
+            section_starts.append((i, md.group(1).strip().rstrip(':')))
+            continue
+        # A block-quote line is quoted matter, never a heading.
+        if stripped.startswith('>'):
             continue
 
         # Check for known heading names (ALL CAPS or title case)
@@ -541,6 +566,9 @@ def _find_para_for_line(text: str, char_offset: int) -> int | None:
 def analyze_document(text: str) -> dict:
     """Analyze the full document and return metrics + flags."""
     sections = detect_sections(text)
+    # Sections are found on the marked text; everything measured below runs
+    # on the text with the markers removed.
+    text = strip_structure_markers(text)
 
     # Overall metrics
     all_sentences = split_sentences(text)
@@ -570,7 +598,9 @@ def analyze_document(text: str) -> dict:
     section_results = []
     for sec in sections:
         para_range = (sec['para_start'], sec['para_end'])
-        result = analyze_section(sec['name'], sec['text'], para_range)
+        result = analyze_section(sec['name'],
+                                 strip_structure_markers(sec['text']),
+                                 para_range)
         section_results.append(result)
 
     # Generate flags

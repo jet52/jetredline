@@ -25,6 +25,8 @@ NEW: [replacement text]
 REASON: [brief explanation — which rule applies. Write `self-evident` when the diff speaks for itself (and/or → or, a comma added, a nominalization unwound); the caller then attaches no comment. Reserve a real reason for edits a reader might question.]
 ```
 
+The draft markdown marks structure taken from the .docx formatting: `# I` / `## A` is a heading paragraph and a line beginning `> ` is a block quote. Those markers are not draft text. Never put one in OLD or NEW.
+
 Group entries by paragraph order. Include only changes that improve the text — do not rewrite clear passages. Preserve the court's voice.
 
 For issues that warrant a comment rather than a direct edit (e.g., possible restructuring, ambiguous meaning), use:

@@ -236,3 +236,41 @@ def test_repeated_old_span_reports_match_count(tmp_path):
     proc, summary, output = run_apply_edits(tmp_path, docx, edits)
     assert summary["edits_applied"] == 1, summary
     assert summary["edit_results"][0]["matches"] == 2, summary
+
+
+# ---------------------------------------------------------------------------
+# Extraction markers copied into an edit ("> " block quote, "# " heading)
+# ---------------------------------------------------------------------------
+
+def _para(text):
+    return f'<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+
+
+def test_copied_block_quote_marker_is_stripped(tmp_path):
+    docx = make_docx(tmp_path, _para("The court erred in its ruling."))
+    _proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "old": "> The court erred", "new": "> The court was wrong"},
+    ])
+    assert summary["edit_results"][0]["status"] == "ok", summary
+    xml = zipfile.ZipFile(output).read("word/document.xml").decode()
+    assert "The court was wrong" in xml
+    assert "&gt;" not in xml
+
+
+def test_copied_heading_marker_is_stripped_from_a_comment_anchor(tmp_path):
+    docx = make_docx(tmp_path, _para("STANDARD OF REVIEW") + _para("Body."))
+    _proc, summary, _ = run_apply_edits(tmp_path, docx, [
+        {"type": "comment", "anchor": "## STANDARD OF REVIEW",
+         "comment": "Consider a more specific heading."},
+    ])
+    assert summary["edit_results"][0]["status"] == "ok", summary
+
+
+def test_literal_marker_text_in_the_draft_is_left_alone(tmp_path):
+    docx = make_docx(tmp_path, _para("&gt; 50 percent of the vote."))
+    _proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "old": "> 50 percent", "new": "More than 50 percent"},
+    ])
+    assert summary["edit_results"][0]["status"] == "ok", summary
+    xml = zipfile.ZipFile(output).read("word/document.xml").decode()
+    assert "More than 50 percent" in xml

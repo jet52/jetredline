@@ -360,41 +360,53 @@ _QUOTE_OPEN = "“"   # “
 _QUOTE_CLOSE = "”"  # ”
 
 
+# A markdown block-quote line: ">" after at most three spaces of indent.
+_BLOCKQUOTE_LINE_RE = re.compile(r" {0,3}>")
+
+
 def _quoted_spans(text: str) -> list[tuple[int, int]]:
-    """Spans of double-quoted matter, sorted by position.
+    """Spans of quoted matter, sorted by position and non-overlapping.
 
     A citation inside quoted text is part of the quotation, not a citation
     by the author — it must not capture a following ``Id.`` (Bluebook: id.
     tracks the author's own citation sequence; quoted citations are why
     "(citations omitted)" exists).
 
-    Pairing is per line: extract_text.py emits one paragraph per line, and
-    the Bluebook multi-paragraph quotation convention re-opens each
-    paragraph with ``“`` while closing only the last — so an opening quote
-    with no close before the line break extends its span to the line end.
-    A ``“`` inside an open span and a stray ``”`` with no open are ignored.
+    Two kinds of quoted matter are recognized:
 
-    Known gap: indented block quotes carry no quotation marks and survive
-    extraction as plain text, so they are invisible here. The page-pin type
-    guard in _resolve_pin_cites covers part of that; full coverage needs
-    blockquote markers from extract_text.
+    * Double-quoted runs. Pairing is per line: extract_text.py emits one
+      paragraph per line, and the Bluebook multi-paragraph quotation
+      convention re-opens each paragraph with ``“`` while closing only the
+      last — so an opening quote with no close before the line break extends
+      its span to the line end. A ``“`` inside an open span and a stray ``”``
+      with no open are ignored.
+    * Block quotes. An indented block quote carries no quotation marks, so
+      the caller must mark it: a line that begins with the markdown
+      block-quote prefix ``>`` is quoted from its first character to its
+      end. jetredline's extract_text.py emits that prefix for block-quote
+      paragraphs of a .docx. Text with no such markers (a PDF's text layer,
+      plain text) gets no block-quote spans; there the page-pin type guard
+      in _resolve_pin_cites is the only protection.
     """
     spans: list[tuple[int, int]] = []
-    open_pos: int | None = None
-    for i, ch in enumerate(text):
-        if ch == "\n":
+    pos = 0
+    for line in text.split("\n"):
+        end = pos + len(line)
+        if _BLOCKQUOTE_LINE_RE.match(line):
+            spans.append((pos, end))
+        else:
+            open_pos: int | None = None
+            for i, ch in enumerate(line, pos):
+                if ch == _QUOTE_OPEN:
+                    if open_pos is None:
+                        open_pos = i
+                elif ch == _QUOTE_CLOSE:
+                    if open_pos is not None:
+                        spans.append((open_pos, i + 1))
+                        open_pos = None
             if open_pos is not None:
-                spans.append((open_pos, i))
-                open_pos = None
-        elif ch == _QUOTE_OPEN:
-            if open_pos is None:
-                open_pos = i
-        elif ch == _QUOTE_CLOSE:
-            if open_pos is not None:
-                spans.append((open_pos, i + 1))
-                open_pos = None
-    if open_pos is not None:
-        spans.append((open_pos, len(text)))
+                spans.append((open_pos, end))
+        pos = end + 1
     return spans
 
 

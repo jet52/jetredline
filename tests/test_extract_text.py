@@ -211,6 +211,207 @@ def test_style_chain_numbering_and_numid_zero_suppression(tmp_path):
     text, summary = extract(path)
     lines = text.split("\n\n")
     assert lines[0] == "[¶1] First numbered."
-    assert lines[1] == "A quoted passage."   # numId=0 → no marker
+    # numId=0 → no ¶ marker; the quote-named style → block-quote prefix
+    assert lines[1] == "> A quoted passage."
     assert lines[2].rstrip() == "[¶2] Second numbered."
     assert summary["synthesized_numbering"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Structure markers: headings ("# I") and block quotes ("> ")
+# ---------------------------------------------------------------------------
+
+_NUMBERING_OUTLINE = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<w:numbering'
+    ' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:abstractNum w:abstractNumId="0">'
+    '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+    '<w:lvlText w:val="[¶%1]"/></w:lvl>'
+    '</w:abstractNum>'
+    '<w:abstractNum w:abstractNumId="1">'
+    '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/>'
+    '<w:lvlText w:val="%1"/></w:lvl>'
+    '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="upperLetter"/>'
+    '<w:lvlText w:val="%2"/></w:lvl>'
+    '</w:abstractNum>'
+    '<w:num w:numId="5"><w:abstractNumId w:val="0"/></w:num>'
+    '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+    '</w:numbering>'
+)
+
+# The shape of the ND chambers template: auto-numbered Heading1/Heading2 with
+# no text of their own, a body style that carries an outline level, a
+# quote-named block-quote style, and a hanging-indent signature style.
+_STYLES_TEMPLATE = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<w:styles'
+    ' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
+    '<w:name w:val="Normal"/><w:pPr><w:jc w:val="both"/></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="Heading1">'
+    '<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>'
+    '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:jc w:val="center"/>'
+    '<w:outlineLvl w:val="0"/></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="Heading2">'
+    '<w:name w:val="heading 2"/><w:basedOn w:val="Heading1"/>'
+    '<w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr>'
+    '<w:outlineLvl w:val="1"/></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="MainBody">'
+    '<w:name w:val="Main Body"/><w:basedOn w:val="Normal"/>'
+    '<w:pPr><w:numPr><w:numId w:val="5"/></w:numPr>'
+    '<w:ind w:left="0" w:firstLine="0"/><w:outlineLvl w:val="3"/></w:pPr>'
+    '</w:style>'
+    '<w:style w:type="paragraph" w:styleId="BlockQuote">'
+    '<w:name w:val="Block Quote"/><w:basedOn w:val="MainBody"/>'
+    '<w:pPr><w:numPr><w:numId w:val="0"/></w:numPr>'
+    '<w:ind w:left="720" w:right="720"/></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="MainBodycont">'
+    '<w:name w:val="Main Body cont"/><w:basedOn w:val="MainBody"/>'
+    '<w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="Signature">'
+    '<w:name w:val="Main Body Signature"/><w:basedOn w:val="MainBodycont"/>'
+    '<w:pPr><w:ind w:left="720" w:hanging="720"/></w:pPr></w:style>'
+    '<w:style w:type="paragraph" w:styleId="Caption">'
+    '<w:name w:val="Number Block"/><w:basedOn w:val="Normal"/>'
+    '<w:pPr><w:ind w:left="2520" w:right="2520"/><w:jc w:val="center"/></w:pPr>'
+    '</w:style>'
+    '</w:styles>'
+)
+
+
+def _ppr_p(text, ppr):
+    return (f'<w:p><w:pPr>{ppr}</w:pPr>'
+            f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>')
+
+
+def _template_docx(tmp_path, body, styles=_STYLES_TEMPLATE):
+    path = tmp_path / "template.docx"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("word/document.xml", _DOC_HEADER + body + _DOC_FOOTER)
+        zf.writestr("word/numbering.xml", _NUMBERING_OUTLINE)
+        zf.writestr("word/styles.xml", styles)
+    return path
+
+
+def test_auto_numbered_headings_are_marked_and_not_counted(tmp_path):
+    body = (
+        _styled_p("Introduction.", "MainBody")
+        + _styled_p("", "Heading1")
+        + _styled_p("Facts.", "MainBody")
+        + _styled_p("", "Heading1")
+        + _styled_p("", "Heading2")
+        + _styled_p("Analysis.", "MainBody")
+    )
+    text, summary = extract(_template_docx(tmp_path, body))
+    assert text.split("\n\n") == [
+        "[¶1] Introduction.", "# I", "[¶2] Facts.", "# II", "## A",
+        "[¶3] Analysis.\n",
+    ]
+    assert summary["headings"] == 3
+    # Heading numerals are not paragraph numbers.
+    assert summary["synthesized_numbering"] == 3
+
+
+def test_heading_with_literal_text(tmp_path):
+    styles = _STYLES_TEMPLATE.replace(
+        '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:jc w:val="center"/>',
+        '<w:pPr><w:jc w:val="center"/>')
+    body = (_styled_p("Body.", "MainBody")
+            + _styled_p("STANDARD  OF REVIEW", "Heading1")
+            + _styled_p("Preservation", "Heading2"))
+    text, _ = extract(_template_docx(tmp_path, body, styles))
+    assert "\n\n# STANDARD OF REVIEW\n\n## Preservation\n" in text
+
+
+def test_outline_level_alone_is_not_a_heading(tmp_path):
+    # The chambers body style carries w:outlineLvl 3; it is not a heading.
+    text, summary = extract(_template_docx(
+        tmp_path, _styled_p("Body text.", "MainBody")))
+    assert text == "[¶1] Body text.\n"
+    assert summary["headings"] == 0
+
+
+def test_block_quote_by_style_is_prefixed(tmp_path):
+    body = (
+        _styled_p("The statute provides:", "MainBody")
+        + _styled_p("First quoted paragraph.", "BlockQuote")
+        + _ppr_p("Second quoted paragraph.",
+                 '<w:pStyle w:val="BlockQuote"/><w:ind w:firstLine="720"/>')
+        + _styled_p("N.D.C.C. § 1-02-02.", "MainBodycont")
+    )
+    text, summary = extract(_template_docx(tmp_path, body))
+    assert text.split("\n\n") == [
+        "[¶1] The statute provides:",
+        "> First quoted paragraph.",
+        "> Second quoted paragraph.",
+        "N.D.C.C. § 1-02-02.\n",
+    ]
+    assert summary["block_quotes"] == 2
+
+
+def test_block_quote_by_direct_indent(tmp_path):
+    body = (
+        _styled_p("Lead-in:", "MainBody")
+        + _ppr_p("Hand-indented quotation.",
+                 '<w:pStyle w:val="MainBodycont"/><w:ind w:left="720"/>')
+        + _ppr_p("Barely indented, not a quote.",
+                 '<w:pStyle w:val="MainBodycont"/><w:ind w:left="200"/>')
+    )
+    text, summary = extract(_template_docx(tmp_path, body))
+    assert "\n\n> Hand-indented quotation.\n\n" in text
+    assert "\n\nBarely indented, not a quote.\n" in text
+    assert summary["block_quotes"] == 1
+
+
+def test_block_quote_line_breaks_are_each_prefixed(tmp_path):
+    body = (_styled_p("Lead-in:", "MainBody")
+            + '<w:p><w:pPr><w:pStyle w:val="BlockQuote"/></w:pPr>'
+              '<w:r><w:t>Line one.</w:t><w:br/><w:t>Line two.</w:t></w:r></w:p>')
+    text, _ = extract(_template_docx(tmp_path, body))
+    assert "> Line one.\n> Line two.\n" in text
+
+
+@pytest.mark.parametrize("ppr", [
+    # hanging indent: a signature block or a list item
+    '<w:pStyle w:val="Signature"/>',
+    '<w:pStyle w:val="MainBodycont"/><w:ind w:left="720" w:hanging="360"/>',
+    # centered: a caption block
+    '<w:pStyle w:val="Caption"/>',
+    '<w:pStyle w:val="MainBodycont"/><w:ind w:left="720"/><w:jc w:val="center"/>',
+    # numbered: an indented body paragraph or list
+    '<w:pStyle w:val="MainBody"/><w:ind w:left="720"/>',
+    # the previous properties of a tracked formatting change do not count
+    '<w:pStyle w:val="MainBodycont"/><w:pPrChange w:id="1" w:author="x">'
+    '<w:pPr><w:ind w:left="720"/></w:pPr></w:pPrChange>',
+])
+def test_indented_but_not_a_block_quote(tmp_path, ppr):
+    body = _styled_p("Lead-in:", "MainBody") + _ppr_p("Not quoted.", ppr)
+    text, summary = extract(_template_docx(tmp_path, body))
+    assert "> " not in text
+    assert summary["block_quotes"] == 0
+
+
+def test_indent_in_a_table_is_not_a_block_quote(tmp_path):
+    cell = _ppr_p("Cell text.",
+                  '<w:pStyle w:val="MainBodycont"/><w:ind w:left="720"/>')
+    body = (_styled_p("Lead-in:", "MainBody")
+            + f'<w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>')
+    text, _ = extract(_template_docx(tmp_path, body))
+    assert "> " not in text
+
+
+def test_document_wide_indent_is_layout_not_quoting(tmp_path):
+    # Every paragraph indented by hand: the indent is the page layout.
+    ppr = '<w:pStyle w:val="MainBodycont"/><w:ind w:left="720"/>'
+    body = "".join(_ppr_p(f"Paragraph {n}.", ppr) for n in range(4))
+    text, summary = extract(_template_docx(tmp_path, body))
+    assert "> " not in text
+    assert summary["block_quotes"] == 0
+
+
+def test_no_styles_part_marks_nothing(tmp_path):
+    docx = make_docx(tmp_path, _p("Plain one.") + _p("Plain two."))
+    text, summary = extract(docx)
+    assert text == "Plain one.\n\nPlain two.\n"
+    assert summary["headings"] == 0 and summary["block_quotes"] == 0

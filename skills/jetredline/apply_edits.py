@@ -44,6 +44,10 @@ For "replace" edits:
       span that is unique within its paragraph — the deletion and insertion
       are exactly this wide, so extra context widens the redline.  If the span
       repeats, the first hit is edited and "matches" is reported.
+      Never include extract_text.py's structure markers ("# " before a
+      heading, "> " before a block-quote line): they are not in the .docx.
+      A leading marker copied by mistake is stripped from "old", "new" and
+      a comment's "anchor" when the text as written matches no paragraph.
     - "new" is the replacement text to insert.
     - "comment" is an optional explanation attached to the change.  Omit it
       when the diff speaks for itself.
@@ -433,6 +437,41 @@ def _normalize_for_search(text):
     text = text.replace("\xa0", " ")    # NBSP → space
     text = text.replace("\u202f", " ")  # narrow NBSP → space
     return text
+
+
+# ---------------------------------------------------------------------------
+# Extraction markers
+# ---------------------------------------------------------------------------
+
+# extract_text.py marks structure in the markdown it hands the model: "# I"
+# for a heading paragraph, "> " before a block-quote paragraph.  The markers
+# are not in the .docx, so search text copied with one would never match.
+_MD_MARKER_RE = re.compile(r"^(#{1,6}|>)[ \t]+(?=\S)")
+
+
+def _strip_extraction_markers(dom, edit):
+    """Return ``edit`` with a copied extraction marker removed, if any.
+
+    A leading marker is stripped from "old" / "anchor" only when the text as
+    written matches no paragraph, so a draft that really contains "> " or
+    "# " at that spot is left alone.  When "old" lost a marker, the same
+    marker is dropped from "new" so it is not inserted into the document.
+    """
+    cleaned = None
+    for key in ("old", "anchor"):
+        text = edit.get(key)
+        if not isinstance(text, str):
+            continue
+        m = _MD_MARKER_RE.match(text)
+        if not m or find_paragraph_containing(dom, text) is not None:
+            continue
+        if cleaned is None:
+            cleaned = dict(edit)
+        cleaned[key] = text[m.end():]
+        new = edit.get("new")
+        if key == "old" and isinstance(new, str) and new.startswith(m.group(0)):
+            cleaned["new"] = new[m.end():]
+    return cleaned if cleaned is not None else edit
 
 
 # ---------------------------------------------------------------------------
@@ -1289,6 +1328,7 @@ def main():
 
     for i, edit in enumerate(edits):
         edit_type = edit.get("type", "replace")
+        edit = _strip_extraction_markers(doc_dom, edit)
 
         if edit_type == "replace":
             result = apply_replace(

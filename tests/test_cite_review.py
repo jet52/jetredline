@@ -1189,3 +1189,56 @@ class TestShortCaseName:
                     "antecedent_name": "Mittelstaedt v. Santa Fe Mins., Inc."}]
         _assign_short_names(entries)
         assert entries[0]["short_name"] == "Mittelstaedt"
+
+
+# ---------------------------------------------------------------------------
+# Structure markers from extract_text.py: "# I" headings and "> " block quotes
+# ---------------------------------------------------------------------------
+
+_MARKED = (
+    "Smith v. Jones\n\n[¶1] Intro text.\n\n# I\n\n[¶2] The exchange was:"
+    "\n\n> Q. Did you go?\n\n> A. Yes.\n\nThat ended it.\n\n# II\n\n## A"
+    "\n\n[¶3] Coverage falls under Plan A\n\n### 1\n\n[¶4] Sub-point."
+    "\n\n# STANDARD OF REVIEW\n\n[¶5] Last."
+)
+
+
+class TestMarkedStructure:
+    def _render(self, text, **kw):
+        return _opinion_to_html(text, _split_paragraphs(text), **kw)
+
+    def test_marked_headings_render_with_levels(self):
+        html = self._render(_MARKED)
+        heads = [(m.group(2), m.group(1)) for m in _HEADING_DIV_RE.finditer(html)]
+        assert heads == [("I", " level-1"), ("II", " level-1"),
+                         ("A", " level-2"), ("1", " level-3"),
+                         ("STANDARD OF REVIEW", " level-1")]
+        assert "#" not in re.sub(r"<[^>]+>", "", html)
+
+    def test_markers_switch_off_text_shape_guessing(self):
+        # A bare "A" after a blank line reads as a heading without markers
+        # (TestOpinionHeadings); with markers in the text it is body text.
+        text = "[¶1] Text.\n\n# I\n\n[¶2] Chose Plan\n\nA\n\n[¶3] More."
+        html = self._render(text)
+        assert [m.group(2) for m in _HEADING_DIV_RE.finditer(html)] == ["I"]
+
+    def test_marked_block_quotes_render_without_the_marker(self):
+        html = self._render(_MARKED)
+        quotes = re.findall(
+            r'<blockquote class="opinion-quote">(.*?)</blockquote>', html)
+        assert quotes == ["Q. Did you go?", "A. Yes."]
+        assert "&gt;" not in html
+        assert "That ended it." in html
+
+    def test_docx_quote_spans_and_markers_agree(self):
+        # --docx recovers the same span the marker gives: one blockquote each.
+        s = _MARKED.index("Q. Did you go?")
+        html = self._render(_MARKED,
+                            quote_spans=[(s, s + len("Q. Did you go?"))])
+        assert html.count('<blockquote class="opinion-quote">') == 2
+        assert "&gt;" not in html
+
+    def test_italics_inside_marked_quote_stay_aligned(self):
+        s = _MARKED.index("Yes")
+        html = self._render(_MARKED, italic_spans=[(s, s + 3)])
+        assert "A. <em>Yes</em>." in html

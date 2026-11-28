@@ -299,6 +299,13 @@ def _render_with_italics(segment: str, abs_start: int,
     return "".join(parts)
 
 
+# A block-quote line as extract_text.py marks it: "> " before the text.
+# Group 1 is the quoted text, without the marker.
+_MD_QUOTE_LINE_RE = re.compile(r"(?m)^[ \t]*>[ \t]?([^\n]*)$")
+# The marker left dangling at the end of the text that precedes a quote span.
+_MD_QUOTE_MARKER_TAIL_RE = re.compile(r"(?:^|(?<=\n))[ \t]*>[ \t]*$")
+
+
 def _render_body(body: str, body_start: int,
                  italic_spans: list[tuple[int, int]] | None,
                  quote_spans: list[tuple[int, int]] | None) -> str:
@@ -308,10 +315,18 @@ def _render_body(body: str, body_start: int,
     absorbs them into the preceding paragraph's body; without the spans they
     render as one flowing paragraph. Everything stays inside the caller's
     .opinion-para div so anchors and highlighting are unaffected.
+
+    Quote spans come from two places: ``quote_spans`` (recovered from the
+    .docx, when --docx was given) and the "> " markers extract_text.py puts
+    in the markdown itself. The markers are dropped from the rendered text.
     """
     end_abs = body_start + len(body)
-    q = sorted((max(s, body_start), min(e, end_abs))
-               for s, e in (quote_spans or []) if s < end_abs and e > body_start)
+    marked = [(body_start + m.start(1), body_start + m.end(1))
+              for m in _MD_QUOTE_LINE_RE.finditer(body) if m.group(1).strip()]
+    q = sorted(set(
+        [(max(s, body_start), min(e, end_abs))
+         for s, e in (quote_spans or []) if s < end_abs and e > body_start]
+        + marked))
     if not q:
         return _render_with_italics(body, body_start, italic_spans)
     parts: list[str] = []
@@ -320,7 +335,8 @@ def _render_body(body: str, body_start: int,
         s = max(s, cur)
         if e <= s:
             continue
-        seg = body[cur - body_start:s - body_start]
+        seg = _MD_QUOTE_MARKER_TAIL_RE.sub(
+            "", body[cur - body_start:s - body_start])
         if seg.strip():
             parts.append(_render_with_italics(seg, cur, italic_spans))
         parts.append(
@@ -342,6 +358,13 @@ def _render_body(body: str, body_start: int,
 # token must stand alone after a blank line, so prose ending in "Plan A" or
 # a transcript's "A. Yes." line is never taken for a heading.
 _ROMAN_HEADING_RE = re.compile(r"\n\s*([IVXLCDM]{1,7}\.?)\s*$")
+# A heading marked by extract_text.py from the paragraph's Word style
+# ("# I", "## A", "### 1"). When the text carries any such marker the
+# headings are read from the markers alone and the text-shape patterns
+# around this one are not consulted: they exist for drafts with no style
+# information (PDF or plain-text input).
+_MD_HEADING_TAIL_RE = re.compile(r"\n[ \t]*(#{1,6})[ \t]+(\S[^\n]*?)[ \t]*$")
+_MD_HEADING_LINE_RE = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+\S")
 _SUB_HEADING_RE = re.compile(
     r"\n[ \t]*\n[ \t]*((?:[A-Z]|\d{1,2}|[a-z]|\([a-z0-9]{1,3}\))\.?)[ \t]*$")
 
@@ -381,15 +404,23 @@ def _opinion_to_html(text: str, paragraphs: list[dict],
                 f'{_render_with_italics(header, hdr_start, italic_spans)}</div>'
             )
 
+    marked_headings = bool(_MD_HEADING_LINE_RE.search(text))
     for p in paragraphs:
         pid = f'para-{p["num"]}' if p["num"] is not None else "para-0"
         body = p["text"]
-        headings = []
+        headings = []   # (title, level)
         while True:
-            m = _ROMAN_HEADING_RE.search(body) or _SUB_HEADING_RE.search(body)
-            if not m:
-                break
-            headings.insert(0, m.group(1))
+            if marked_headings:
+                m = _MD_HEADING_TAIL_RE.search(body)
+                if not m:
+                    break
+                headings.insert(0, (m.group(2), min(len(m.group(1)), 3)))
+            else:
+                m = (_ROMAN_HEADING_RE.search(body)
+                     or _SUB_HEADING_RE.search(body))
+                if not m:
+                    break
+                headings.insert(0, (m.group(1), _heading_level(m.group(1))))
             body = body[:m.start()].rstrip()
         # Absolute offset of the (stripped) body within ``text`` — the
         # coordinate system the formatting spans are expressed in.
@@ -400,8 +431,8 @@ def _opinion_to_html(text: str, paragraphs: list[dict],
             f'<span class="para-marker">[¶{p["num"]}]</span> '
             f'{escaped}</div>'
         )
-        for h in headings:
-            parts.append(f'<div class="opinion-heading level-{_heading_level(h)}">'
+        for h, level in headings:
+            parts.append(f'<div class="opinion-heading level-{level}">'
                          f'{html.escape(h)}</div>')
     return "\n".join(parts)
 

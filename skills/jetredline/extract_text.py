@@ -24,6 +24,20 @@ Behavior:
       numbering) suppresses the marker.
     - Field instruction text (w:instrText), comment/text-box content, and
       mc:Fallback duplicates are excluded.
+    - Structure that lives only in Word formatting is marked in markdown, so
+      downstream tools read it instead of guessing from text shape:
+        * Heading-styled paragraphs (a "heading N" style anywhere in the
+          basedOn chain) become "# I", "## A", "### 1" by heading level.
+        * Block-quote paragraphs get a "> " prefix on every line.  A
+          paragraph is a block quote when its style chain is quote-named
+          (BlockQuote, Quote, Block Text), or when it has an effective left
+          indent of at least 430 twips and is not hanging, numbered,
+          centered, in a table, or a heading.  jetcite's Id. resolution
+          skips citations on "> " lines: a case cited inside a quotation is
+          the quoted author's, not the writer's.
+      The markers are extraction artifacts, not draft text: an edit's
+      search string must never include them (apply_edits.py strips a
+      leading marker if one is copied).
 
 Usage:
     python extract_text.py --input draft.docx [--output draft.md]
@@ -258,12 +272,57 @@ class _Numbering:
         return re.sub(r"%(\d)", sub, level["text"])
 
 
+def _child(elem, tag: str):
+    """First direct child element named ``tag``, or None.
+
+    Direct children only: a w:pPr can carry a w:pPrChange holding the
+    paragraph's *previous* properties, which a subtree search would find.
+    """
+    for c in elem.childNodes:
+        if c.nodeType == c.ELEMENT_NODE and c.nodeName == tag:
+            return c
+    return None
+
+
+def _twips(value: str) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ind_attrs(ppr) -> dict[str, int]:
+    """The w:ind attributes a pPr sets itself: left / hanging / firstLine."""
+    out: dict[str, int] = {}
+    ind = _child(ppr, "w:ind") if ppr is not None else None
+    if ind is None:
+        return out
+    for key, attrs in (("left", ("w:left", "w:start")),
+                       ("hanging", ("w:hanging",)),
+                       ("firstLine", ("w:firstLine",))):
+        for attr in attrs:
+            v = _twips(ind.getAttribute(attr)) if ind.hasAttribute(attr) else None
+            if v is not None:
+                out[key] = v
+                break
+    return out
+
+
+def _jc(ppr) -> str | None:
+    jc = _child(ppr, "w:jc") if ppr is not None else None
+    return (jc.getAttribute("w:val") or None) if jc is not None else None
+
+
 def _parse_styles(xml_bytes: bytes | None) -> dict[str, dict]:
-    """Map styleId -> {basedOn, numId, ilvl} for paragraph styles.
+    """Map styleId -> properties of each paragraph style.
 
     numId/ilvl are the style's own w:numPr contributions (either may be
     None — Word merges them down the basedOn chain, e.g. Heading2 supplies
-    only ilvl and inherits numId from Heading1).
+    only ilvl and inherits numId from Heading1).  name, ind and jc are the
+    style's display name and its own indent / alignment settings, also
+    merged down the chain by the callers.  The document's default paragraph
+    style (what a paragraph with no w:pStyle uses) is stored under the key
+    ``None``.
     """
     styles: dict[str, dict] = {}
     if not xml_bytes:
@@ -273,8 +332,13 @@ def _parse_styles(xml_bytes: bytes | None) -> dict[str, dict]:
         if style.getAttribute("w:type") != "paragraph":
             continue
         style_id = style.getAttribute("w:styleId")
+        ppr = _child(style, "w:pPr")
         entry = {"basedOn": _first_val(style, "w:basedOn"),
-                 "numId": None, "ilvl": None}
+                 "numId": None, "ilvl": None,
+                 "name": _first_val(style, "w:name") or "",
+                 "ind": _ind_attrs(ppr), "jc": _jc(ppr)}
+        if style.getAttribute("w:default") in ("1", "true", "on"):
+            styles[None] = entry
         for numpr in style.getElementsByTagName("w:numPr"):
             entry["numId"] = _first_val(numpr, "w:numId")
             ilvl = _first_val(numpr, "w:ilvl")
@@ -317,6 +381,102 @@ def _para_num_pr(para_elem, styles: dict[str, dict]) -> tuple[str, int] | None:
     if not num_id or num_id == "0":
         return None
     return num_id, ilvl if ilvl is not None else 0
+
+
+# ---------------------------------------------------------------------------
+# Headings and block quotes (structure carried only by Word formatting)
+# ---------------------------------------------------------------------------
+
+# Left indent, in twips, from which a paragraph reads as set off from the
+# body (0.3 inch).  The same threshold cite_review.py uses for display.
+_QUOTE_INDENT_TWIPS = 430
+
+_HEADING_NAME_RE = re.compile(r"heading\s*([1-9])$", re.IGNORECASE)
+
+
+def _style_chain(style_id, styles: dict) -> list[tuple[object, dict]]:
+    """(styleId, entry) for a style and its basedOn ancestors, nearest first.
+
+    A paragraph with no pStyle (``style_id`` None) uses the default style.
+    """
+    chain = []
+    seen = set()
+    while style_id in styles and style_id not in seen:
+        seen.add(style_id)
+        chain.append((style_id, styles[style_id]))
+        style_id = styles[style_id]["basedOn"]
+        if style_id is None:
+            break
+    return chain
+
+
+def _in_table(para_elem) -> bool:
+    node = para_elem.parentNode
+    while node is not None and node.nodeType == node.ELEMENT_NODE:
+        if _local_name(node) == "tbl":
+            return True
+        node = node.parentNode
+    return False
+
+
+def _para_structure(para_elem, styles: dict[str, dict]) -> tuple[str | None, int]:
+    """Classify a paragraph from its formatting.
+
+    Returns ("heading", level), ("quote", 0) for a quote-named style,
+    ("indent", 0) for a paragraph that is only *indented* like a block quote
+    (the caller decides whether indentation means quoting in this document),
+    or (None, 0).
+
+    Headings go by style name, never by w:outlineLvl: the ND chambers
+    template gives its body style (MainBody) outline level 3 and its byline
+    level 0, so outline level does not mean "heading" there.
+    """
+    ppr = _child(para_elem, "w:pPr")
+    pstyle = _child(ppr, "w:pStyle") if ppr is not None else None
+    style_id = pstyle.getAttribute("w:val") if pstyle is not None else None
+    chain = _style_chain(style_id, styles)
+
+    for sid, entry in chain:
+        for label in (entry["name"], sid or ""):
+            m = _HEADING_NAME_RE.match(label.strip())
+            if m:
+                return "heading", int(m.group(1))
+
+    for sid, entry in chain:
+        for label in (entry["name"], sid or ""):
+            squeezed = re.sub(r"[\s_-]+", "", label).lower()
+            if "quote" in squeezed or "blocktext" in squeezed:
+                return "quote", 0
+
+    # Effective indent and alignment: the paragraph's own settings, then the
+    # style chain, attribute by attribute.
+    ind = dict(_ind_attrs(ppr))
+    jc = _jc(ppr)
+    if "firstLine" in ind:
+        ind.setdefault("hanging", 0)  # a direct first-line indent replaces it
+    for _sid, entry in chain:
+        for key, value in entry["ind"].items():
+            if key == "hanging" and "firstLine" in ind:
+                continue
+            ind.setdefault(key, value)
+        if jc is None:
+            jc = entry["jc"]
+    if (ind.get("left", 0) >= _QUOTE_INDENT_TWIPS
+            and ind.get("hanging", 0) <= 0
+            and jc not in ("center", "right", "end")
+            and _para_num_pr(para_elem, styles) is None
+            and not _in_table(para_elem)):
+        return "indent", 0
+    return None, 0
+
+
+def _mark_heading(text: str, level: int) -> str:
+    return "#" * min(level, 6) + " " + " ".join(text.split())
+
+
+def _mark_quote(text: str) -> str:
+    return "\n".join(("> " + line.strip()).rstrip()
+                     for line in text.strip().split("\n"))
 
 
 # ---------------------------------------------------------------------------
@@ -376,19 +536,50 @@ def extract(docx_path: Path) -> tuple[str, dict]:
     numbering = _Numbering(numbering_bytes)
     styles = _parse_styles(styles_bytes)
     synthesize = literal_markers < 3
+
+    # Classify every paragraph.  An auto-numbered heading has no text of its
+    # own (its "I" or "A" is the list marker), so empty paragraphs are
+    # classified too.  An indented paragraph counts only when it has text,
+    # and one opening with a literal ¶ marker is body text whatever its
+    # indent.
+    kinds: list[tuple[str | None, int]] = []
+    for p, text in extracted:
+        kind = _para_structure(p, styles)
+        if kind[0] == "indent" and (
+                not text.strip()
+                or _LITERAL_PARA_MARKER_RE.match(text.lstrip())):
+            kind = (None, 0)
+        kinds.append(kind)
+    # Indentation means quoting only where it sets a paragraph off from the
+    # body.  If most of the document is indented, that is its base layout.
+    with_text = sum(1 for _p, text in extracted if text.strip())
+    indented = sum(1 for kind, _lvl in kinds if kind == "indent")
+    indent_is_quote = indented * 2 < with_text
+
     lines = []
     synthesized = 0
-    for p, text in extracted:
+    headings = 0
+    block_quotes = 0
+    for (p, text), (kind, level) in zip(extracted, kinds):
         marker = None
         if synthesize:
             num_pr = _para_num_pr(p, styles)
             if num_pr:
                 marker = numbering.marker(*num_pr)
-                if marker:
+                # A numbered heading ("I.", "A.") is not a paragraph number.
+                if marker and kind != "heading":
                     synthesized += 1
         if marker:
             text = f"{marker} {text.lstrip()}"
-        if text.strip():
+        if not text.strip():
+            continue
+        if kind == "heading":
+            lines.append(_mark_heading(text, level))
+            headings += 1
+        elif kind == "quote" or (kind == "indent" and indent_is_quote):
+            lines.append(_mark_quote(text))
+            block_quotes += 1
+        else:
             lines.append(text.rstrip())
 
     footnotes = _extract_footnotes(footnotes_bytes) if footnotes_bytes else {}
@@ -403,6 +594,8 @@ def extract(docx_path: Path) -> tuple[str, dict]:
         "footnotes": len(used),
         "literal_para_markers": literal_markers,
         "synthesized_numbering": synthesized,
+        "headings": headings,
+        "block_quotes": block_quotes,
         "tracked_insertions": len(dom.getElementsByTagName("w:ins")),
         "tracked_deletions": len(dom.getElementsByTagName("w:del")),
     }
@@ -438,7 +631,9 @@ def main() -> int:
     print(f"extracted {summary['paragraphs']} paragraphs, "
           f"{summary['footnotes']} footnotes "
           f"({summary['literal_para_markers']} literal ¶ markers, "
-          f"{summary['synthesized_numbering']} numbers synthesized)"
+          f"{summary['synthesized_numbering']} numbers synthesized; "
+          f"{summary['headings']} headings, "
+          f"{summary['block_quotes']} block quotes marked)"
           f"{tracked_note}", file=sys.stderr)
     return 0
 
