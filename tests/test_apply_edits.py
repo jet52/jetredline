@@ -304,3 +304,55 @@ def test_smart_quotes_in_old_find_straight_quotes_in_the_draft(tmp_path):
          "new": "refused twice"},
     ])
     assert summary["edit_results"][0]["status"] == "ok", summary
+
+
+# ---------------------------------------------------------------------------
+# Hyperlink edits open in LibreOffice (render check; skipped without soffice)
+# ---------------------------------------------------------------------------
+
+def test_hyperlink_edit_survives_libreoffice(tmp_path):
+    """A hyperlink edit, next to a tracked change, opens in LibreOffice and
+    comes out of its PDF export as a link annotation carrying the URL."""
+    import shutil
+
+    import pytest
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        pytest.skip("LibreOffice not on PATH")
+    pypdf = pytest.importorskip("pypdf")
+
+    url = "https://www.ndcourts.gov/supreme-court/opinions/1"
+    docx = make_docx(tmp_path, _para(
+        "We said so in Smith v. Jones, 2023 ND 219, and it is well settled."))
+    # make_docx writes only the parts apply_edits.py reads. LibreOffice also
+    # needs the package relationship that names the main document.
+    with zipfile.ZipFile(docx, "a") as zf:
+        zf.writestr("_rels/.rels", (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/relationships"><Relationship Id="rId1" Type='
+            '"http://schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/officeDocument" Target="word/document.xml"/>'
+            '</Relationships>'))
+    _proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "hyperlink", "para": 1, "anchor": "2023 ND 219", "url": url},
+        {"type": "replace", "para": 1, "old": "it is well settled",
+         "new": "we say so again"},
+    ])
+    assert [r["status"] for r in summary["edit_results"]] == ["ok", "ok"], summary
+
+    profile = tmp_path / "lo-profile"
+    proc = subprocess.run(
+        [soffice, f"-env:UserInstallation=file://{profile}", "--headless",
+         "--convert-to", "pdf", "--outdir", str(tmp_path), str(output)],
+        capture_output=True, text=True, timeout=120)
+    pdf = tmp_path / (Path(output).stem + ".pdf")
+    assert pdf.is_file(), proc.stderr or proc.stdout
+
+    uris = []
+    for page in pypdf.PdfReader(str(pdf)).pages:
+        for annot in page.get("/Annots") or []:
+            annot = annot.get_object()
+            if annot.get("/Subtype") == "/Link":
+                uris.append((annot.get("/A") or {}).get("/URI"))
+    assert uris == [url]
