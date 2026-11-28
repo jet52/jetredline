@@ -27,7 +27,7 @@ approved. Keep every Bash call matchable:
 substring search misses it silently and reads as "the record does not say
 this" — the wrong conclusion, reached invisibly.
 
-- For each PDF source file, extract text locally: `pdftotext <file>.pdf <file>.txt`
+- **Text sidecars.** The caller has normally already written a `<file>.txt` beside each PDF (Step 0, `pdf_text_sidecars.py`); use those and do not re-extract. If a source file has no sidecar, write the missing ones with `<SKILL_ROOT>/pdf_text_sidecars.py <file-or-directory> ...` rather than a bare `pdftotext` loop: it skips sidecars that are current, so it is safe to run over a whole directory.
 - **Image-only fallback (OCR-first):** Detect image-only files and recover them with the detection + OCR recovery ladder below. OCR yields a `.txt` that feeds the Grep steps unchanged; persist any `<file>.ocr.pdf` next to the original so re-runs need no re-OCR. **Do not skip an image-only file** and do not treat "no text layer" as "unreviewable."
 - **Track ingestion per file.** For every source PDF, record its outcome — `ingested-text` / `OCR-recovered` / `OCR-low-confidence` / `image-read` / `not-ingested`, plus the method. You must return this (see the Ingestion Status table below).
 - Use Grep to search the extracted `.txt` files for passages relevant to each claim — **do not** read entire documents into context

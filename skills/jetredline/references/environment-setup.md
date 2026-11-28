@@ -97,6 +97,7 @@ fi
 | Citation checker | `$SKILL_DIR/cite_check.py` |
 | Readability metrics | `$SKILL_DIR/readability_metrics.py` |
 | PDF page grep | `$SKILL_DIR/pdf_page_grep.py` |
+| PDF text sidecars | `$SKILL_DIR/pdf_text_sidecars.py` |
 | Voice-file search | `$SKILL_DIR/voice_search.py` |
 | Text-layer quality | `$SKILL_DIR/textquality.py` |
 | Supplied-source PDFs | `$SKILL_DIR/pdfsource.py` |

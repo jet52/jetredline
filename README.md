@@ -279,6 +279,7 @@ jetredline/
 │       ├── pdfsource.py           # Supplied-source PDFs: probe/locate/extract/compact
 │       ├── authorities.py         # Pass 3D: inventory / candidates / match
 │       ├── pdf_page_grep.py        # Find a string in a PDF, report its page
+│       ├── pdf_text_sidecars.py    # Write <file>.txt beside each PDF once, for Passes 4 and 6
 │       ├── voice_search.py         # Run a voice file's Search: patterns on a draft
 │       ├── splitmarks.py           # PDF bookmark splitter (bundled)
 │       ├── ooxml_fixup.py          # OOXML debugging tool (not in main pipeline)

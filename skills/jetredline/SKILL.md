@@ -123,7 +123,12 @@ If **no `.docx`** is found, ask the user to provide the document text.
   ```bash
   $VENV_PYTHON "${CLAUDE_SKILL_DIR}/textquality.py" <file>.pdf [<file>.pdf ...]
   ```
-  `text-ok` passes through. `no-text-layer` → `ocrmypdf --skip-text`; `text-layer-corrupt` → `ocrmypdf --force-ocr` (**never** `--skip-text` on a corrupt layer — it exits 0 and changes nothing). Persist `<file>.ocr.pdf` beside the original and re-run `textquality.py` on it; still corrupt = **OCR-low-confidence**. The reference has the full ladder (pdftoppm + tesseract, Read-as-images, not-ingested) and the fallback signals when `textquality.py` cannot run.
+  `text-ok` passes through, and so does `UNKNOWN` (a text layer too short to score, typical of notices and one-page orders: treat as `ingested-text`). `no-text-layer` → `ocrmypdf --skip-text`; `text-layer-corrupt` → `ocrmypdf --force-ocr` (**never** `--skip-text` on a corrupt layer — it exits 0 and changes nothing). Persist `<file>.ocr.pdf` beside the original and re-run `textquality.py` on it; still corrupt = **OCR-low-confidence**. The reference has the full ladder (pdftoppm + tesseract, Read-as-images, not-ingested) and the fallback signals when `textquality.py` cannot run.
+- **Then extract the text once**, after any OCR recovery, for every PDF a subagent will read (files or whole directories):
+  ```bash
+  $VENV_PYTHON "${CLAUDE_SKILL_DIR}/pdf_text_sidecars.py" <briefs-and-record-dir> [<file>.pdf ...]
+  ```
+  It writes `<file>.txt` beside each PDF (from `<file>.ocr.pdf` when one exists) and keeps a sidecar that is already current. Passes 4 and 6 and `pdf_page_grep.py` read those sidecars, so both passes see identical text and neither re-extracts. Tell each subagent the sidecars exist. A file reported `empty` has no text layer: that is the OCR ladder's case, above.
 - **An unreadable input is a coverage failure (Step 11), never a silent skip.** Pass each file's path and ingestion outcome (`ingested-text` / `OCR-recovered` / `OCR-low-confidence` / `image-read` / `not-ingested`, plus the method) to the Pass 4 and Pass 6 subagents, which report it back.
 
 **Web mode (no Bash):** the Read tool renders PDF pages as images regardless of text layer, so read files directly. Only a file Read cannot render is `not-ingested`; you hold the outcomes yourself for Step 11.

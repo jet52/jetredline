@@ -29,7 +29,7 @@ this" — the wrong conclusion, reached invisibly.
 
 Read the draft document and the party briefs at the supplied paths.
 
-For each brief, extract text locally: `pdftotext <file>.pdf <file>.txt`
+**Text sidecars.** The caller has normally already written a `<file>.txt` beside each brief (Step 0, `pdf_text_sidecars.py`); use those and do not re-extract. If a brief has no sidecar, write it with `<SKILL_ROOT>/pdf_text_sidecars.py <file>.pdf` rather than a bare `pdftotext` call: it skips sidecars that are current.
 
 **Image-only fallback (OCR-first):** Detect image-only briefs and recover them with the detection + OCR recovery ladder below. Persist any `<file>.ocr.pdf`. **Do not skip an image-only brief** — a brief that cannot be read means the court's coverage of that party's arguments is unverified, which you must report (Step 5 below), not bury.
 
