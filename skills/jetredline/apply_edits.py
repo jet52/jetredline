@@ -428,15 +428,25 @@ def _normalize_for_search(text):
     - HTML entities (&#x2019; → ') — Claude may carry these from raw XML
     - NFC normalization — compose combining sequences
     - Non-breaking spaces (U+00A0, U+202F) → regular space
+    - Curly quotes and apostrophes → straight ones, so an edit typed with
+      straight quotes finds text the draft sets in smart quotes (and the
+      reverse)
 
-    The normalization is 1:1 for NBSP→space, so character offsets remain
-    valid for mapping back to the original un-normalized text.
+    The NBSP and quote foldings are 1:1, so character offsets remain valid
+    for mapping back to the original un-normalized text.
     """
     text = html.unescape(text)
     text = unicodedata.normalize("NFC", text)
     text = text.replace("\xa0", " ")    # NBSP → space
     text = text.replace("\u202f", " ")  # narrow NBSP → space
-    return text
+    return text.translate(_QUOTE_FOLD)
+
+
+# ‘ ’ ‚ ‛ → '   and   “ ” „ ‟ → "
+_QUOTE_FOLD = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+})
 
 
 # ---------------------------------------------------------------------------

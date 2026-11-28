@@ -274,3 +274,33 @@ def test_literal_marker_text_in_the_draft_is_left_alone(tmp_path):
     assert summary["edit_results"][0]["status"] == "ok", summary
     xml = zipfile.ZipFile(output).read("word/document.xml").decode()
     assert "More than 50 percent" in xml
+
+
+# ---------------------------------------------------------------------------
+# Smart and straight quotes match each other
+# ---------------------------------------------------------------------------
+
+def test_straight_quotes_in_old_find_smart_quotes_in_the_draft(tmp_path):
+    docx = make_docx(tmp_path, _para(
+        "The court called it \u201cclearly erroneous\u201d and the "
+        "State\u2019s argument failed."))
+    _proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "old": 'it "clearly erroneous" and',
+         "new": "it clearly erroneous, and"},
+        {"type": "comment", "anchor": "State's argument",
+         "comment": "Which argument?"},
+    ])
+    assert [r["status"] for r in summary["edit_results"]] == ["ok", "ok"], summary
+    xml = zipfile.ZipFile(output).read("word/document.xml").decode()
+    # The deleted text keeps the draft's own smart quotes.
+    assert re.search(r"<w:delText[^>]*>[^<]*\u201cclearly erroneous\u201d", xml)
+    assert "it clearly erroneous, and" in xml
+
+
+def test_smart_quotes_in_old_find_straight_quotes_in_the_draft(tmp_path):
+    docx = make_docx(tmp_path, _para('He said "no" twice.'))
+    _proc, summary, _ = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "old": "said \u201cno\u201d twice",
+         "new": "refused twice"},
+    ])
+    assert summary["edit_results"][0]["status"] == "ok", summary
