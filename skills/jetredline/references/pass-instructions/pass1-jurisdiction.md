@@ -33,7 +33,7 @@ If the caller says an ndlaw MCP server is connected (its tools may sit under `mc
 
 - `lookup_authority(citation=<rule, statute, or constitution cite>, as_of_date=<YYYY-MM-DD, optional>)` — current or as-of text of N.D.R.App.P., N.D.R.Civ.P., N.D.C.C., and the constitution
 - `get_pinpoint(citation=<ND cite>, paragraph=<integer>)` — read a cited ¶
-- `verify_quotation(citation=<ND cite>, quote=<exact quoted text>)` — the text argument is **`quote`**, not `quotation`; a `verbatim: false` with `similarity` ≥ 0.95 usually means a bracketed alteration or OCR spacing, so read `differences` before calling it a discrepancy
+- `verify_quotation(citation=<ND cite>, quote=<exact quoted text>)` — the text argument is **`quote`**, not `quotation`; `verbatim: true` with `alterations` or `spacing_differs` is still verbatim; on an older server a `verbatim: false` with `similarity` ≥ 0.95 usually means a bracketed alteration or OCR spacing, so read `differences` before calling it a discrepancy
 - `verify_citation(query=<cite>, expected_case_name=<name as written>)`
 
 A call made without the schema loaded is rejected on a wrong argument name; do not retry the same call, load the schema. If no ndlaw tools are available, use the rule text in `nd-appellate-rules.md` and ndcourts.gov as the variants below say.

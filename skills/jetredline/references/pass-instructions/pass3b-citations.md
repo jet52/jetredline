@@ -65,7 +65,7 @@ This outputs a JSON array with one entry per citation found. Each entry includes
 - `lookup_authority(citation=<statute / rule / constitution cite>, as_of_date=<YYYY-MM-DD, optional>)` for Step 2 text
 - CourtListener: `search(...)`, `read_document(...)`, `search_document(...)` under the `CourtListener` prefix — load their schemas the same way.
 
-`verify_quotation` tolerates whitespace, curly-vs-straight quotes, and dash style, but **not** bracketed alterations (`[O]nly`), ellipses, or OCR spacing defects in the corpus text (`54(b)certification`). A `verbatim: false` with `similarity` ≥ 0.95 is almost always one of those: read `differences` and `closest_text` and classify the quote yourself (verbatim with noted alterations, or a real discrepancy) rather than reporting the boolean.
+`verify_quotation` tolerates whitespace, curly-vs-straight quotes, and dash style. A current ndlaw server also reads the writer's marked alterations and corpus spacing defects as verbatim: `verbatim: true` with `alterations` (a bracketed case change such as `[O]nly`, an ellipsis) or with `spacing_differs` (`54(b)certification` in the stored text). Report those as verbatim and carry the field into your notes. **An older server does none of that** and answers `verbatim: false` with `similarity` ≥ 0.95 for the same quotes, so when you see that pair, read `differences` and `closest_text` and classify the quote yourself (verbatim with noted alterations, or a real discrepancy) rather than reporting the boolean. Neither server reads a "(cleaned up)" quotation as verbatim; compare those by hand against `closest_text`.
 
 For each **case** citation only (statutes, rules, constitution, and admin code use Step 2):
 
