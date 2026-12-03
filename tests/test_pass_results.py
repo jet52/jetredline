@@ -178,3 +178,23 @@ def test_render_missing_results_leaves_a_visible_notice(tmp_path):
     text = doc.read_text()
     assert "results file `pass3b.md` is missing" in text
     assert "<!--" not in text
+
+
+def test_render_drops_a_results_file_title_and_demotes_its_headings(tmp_path):
+    results = tmp_path / "results"
+    results.mkdir()
+    (results / "pass4.md").write_text("| a |\n|---|\n| 1 |\n")
+    (results / "pass3b.md").write_text(
+        "## Pass 3B: ND Citation Verification\n\nIntro line.\n\n| a |\n|---|\n"
+        "| 1 |\n\n## Summary\n\n3 checked.\n\n#### Deep\n\n```\n## not a heading\n```\n")
+    doc = tmp_path / "x-ANALYSIS.md"
+    doc.write_text(ANALYSIS)
+    status, stdout = run("render", doc, "--results-dir", results)
+    assert status == 0, stdout
+    text = doc.read_text()
+    assert "Pass 3B: ND Citation Verification" not in text
+    assert "## Citation Verification\n\nIntro line." in text
+    assert "\n### Summary\n" in text and "\n## Summary" not in text
+    assert "\n#### Deep\n" in text and "\n## not a heading\n" in text
+    # A file that starts with its table keeps every line.
+    assert "## Fact Check\n\n| a |" in text

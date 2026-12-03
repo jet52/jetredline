@@ -72,7 +72,7 @@ Read the draft document and the party briefs at the supplied paths.
 
 The ¶ column references where in the draft the argument is addressed (or "—" if not addressed).
 
-**Step 4:** Write the table to the results file, followed by a blank line and the summary: `**Summary:** [X] arguments identified across [N] briefs. [Y] directly addressed. [Z] partially addressed. [W] not addressed.` The caller splices this file into the analysis document as written, so every argument must be a row. (No results-file path in the prompt: return the table and summary in your reply instead.)
+**Step 4:** Write the table to the results file, followed by a blank line and the summary: `**Summary:** [X] arguments identified across [N] briefs. [Y] directly addressed. [Z] partially addressed. [W] not addressed.` The caller splices this file into the analysis document as written, so every argument must be a row. **Shape of the file:** it is spliced under a section heading the report already has, so it starts with the table itself: no title, no `#` headings anywhere (use a bold label such as `**Notes:**` if you add remarks after the summary), and the summary is one line beginning `**Summary:**`. The Ingestion Status table of Step 5 goes in your reply only, not in the file. (No results-file path in the prompt: return the table and summary in your reply instead.)
 
 Your reply is then only: the path of the results file, the summary line, the rows marked **Partial** or **No** (with the table header), and the Ingestion Status table of Step 5. Do not return the **Yes** rows: they are in the file.
 

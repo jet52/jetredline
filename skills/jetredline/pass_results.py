@@ -263,6 +263,35 @@ _INCLUDE_RE = re.compile(r"^[ \t]*<!--\s*include:\s*([A-Za-z0-9_.-]+)\s*-->[ \t]
                          re.M)
 
 
+_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*)$")
+
+
+def _fit_section(body: str) -> str:
+    """A results file, shaped to sit under the section heading that includes it.
+
+    The analysis document already has the "## Fact Check" (etc.) heading.  A
+    results file that opens with a title of its own would put two headings in
+    a row, and any "##" inside it would start a new top-level section, so the
+    opening title is dropped and other headings become "###" or deeper.
+    Lines inside a code fence are left alone.
+    """
+    lines = body.split("\n")
+    out, fenced, seen_text = [], False, False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        m = None if fenced else _HEADING_RE.match(line)
+        if m and not seen_text:
+            seen_text = True          # the file's own title: drop it
+            continue
+        if m and len(m.group(1)) < 3:
+            line = "### " + m.group(2)
+        if line.strip():
+            seen_text = True
+        out.append(line)
+    return "\n".join(out).strip("\n")
+
+
 def render(text: str, results_dir: Path) -> tuple:
     """Return (new text, [names included], [names missing])."""
     included, missing = [], []
@@ -281,7 +310,7 @@ def render(text: str, results_dir: Path) -> tuple:
                     f"or empty, so this section was not assembled. The pass "
                     f"may have run; its results are not in this report.]**")
         included.append(stem)
-        return body
+        return _fit_section(body)
 
     return _INCLUDE_RE.sub(sub, text), included, missing
 

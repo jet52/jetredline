@@ -2538,13 +2538,13 @@ body.resizing iframe { pointer-events:none; }
 .ev-head { flex-shrink:0; padding:8px 10px 4px; font-size:12px; }
 .ev-table { border-collapse:collapse; width:100%; font-size:12px; table-layout:fixed; }
 .ev-table th:first-child { width:26px; }
-.ev-table th:nth-child(2) { width:108px; text-transform:capitalize; }
+.ev-table th:nth-child(2) { width:108px; max-width:42%; text-transform:capitalize; }
 .ev-table th {
   text-align:left; padding:4px 8px; font-weight:600; color:var(--text-muted);
   position:sticky; top:0; background:var(--surface);
 }
 .ev-table td { padding:5px 8px; border:1px solid var(--border); vertical-align:top; }
-.ev-table td.ev-row { white-space:nowrap; }
+.ev-table td, .ev-table th { overflow-wrap:anywhere; }
 .ev-cell { cursor:pointer; }
 .ev-cell:hover { background:var(--highlight); }
 .ev-cell.on { background:var(--accent-dim); outline:2px solid var(--accent); outline-offset:-2px; }
@@ -3199,8 +3199,18 @@ _JS = """\
           (absence ? ' searched' : ' enumerated') +
           '. Press j / k to step through the cells, or click one.' +
           (ev.searched ? '<br>Searched: ' + esc(ev.searched) : '') + '</div>';
-        var body = '<table class="ev-table"><tr><th>#</th><th>' +
-          esc(ev.unit || 'Item') + '</th>' +
+        // The label column is as wide as its longest label needs, between
+        // a date's width and 42% of the table; a longer label wraps.
+        var longest = ev.rows.reduce(function(m, r) {
+          return Math.max(m, String(r.label || '').length); }, 0);
+        var labelW = Math.max(108, Math.min(260, Math.round(longest * 7.3) + 18));
+        // Each value column keeps room for a short phrase; a table with
+        // more columns than the pane holds scrolls sideways instead of
+        // squeezing its words into slivers.
+        var minW = 26 + labelW + ev.columns.length * 124;
+        var body = '<table class="ev-table" style="min-width:' + minW +
+          'px"><tr><th>#</th><th style="width:' +
+          labelW + 'px">' + esc(ev.unit || 'Item') + '</th>' +
           ev.columns.map(function(c) { return '<th>' + esc(c) + '</th>'; }).join('') +
           '</tr>' + ev.rows.map(function(r, i) {
             return '<tr><td>' + (i + 1) + '</td><td class="ev-row">' +
@@ -3226,6 +3236,13 @@ _JS = """\
           evTable(cur) + '</div><div class="ev-drag" title="Drag to resize">' +
           '</div><div class="ev-right">' + right + '</div></div>';
         var left = srcBody.querySelector('.ev-left');
+        if (!window._evWidth) {
+          // No width chosen by the reviewer: fit the table, within limits.
+          var tbl = left.querySelector('.ev-table');
+          var room = srcBody.querySelector('.ev-split').getBoundingClientRect().width;
+          var want = tbl && room ? (parseInt(tbl.style.minWidth, 10) + 14) / room * 100 : 42;
+          left.style.width = Math.max(42, Math.min(62, want)) + '%';
+        }
         var note = srcBody.querySelector('.fact-banner');
         note.onclick = function() {
           noteOpen = !noteOpen; note.classList.toggle('clamp', !noteOpen);
