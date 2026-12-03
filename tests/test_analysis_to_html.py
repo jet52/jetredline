@@ -314,3 +314,11 @@ class TestCli:
         assert out.is_file()
         assert "coverage check passed" in r.stdout
         assert "5 tables" in r.stdout
+
+
+def test_qualified_verified_results_classify_by_their_support():
+    from analysis_to_html import classify_status
+    assert classify_status("Verified (enumerated 6 of 6)") == "ok"
+    assert classify_status("Verified (sampled 3 of 6)") == "caution"
+    assert classify_status(
+        "Verified by absence (searched: all transcripts)") == "caution"

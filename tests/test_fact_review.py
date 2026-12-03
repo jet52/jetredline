@@ -643,3 +643,199 @@ class TestViewerPilcrowProbe:
         calls = ('[pilcrowPin(["¶ 14", "¶14", "[¶14]", "14."]), '
                  'pilcrowPin(["some quoted words"])]')
         assert self._run(tmp_path, calls) == ["14", ""]
+
+
+# ---------------------------------------------------------------------------
+# Composite facts: evidence tables and the support check
+# ---------------------------------------------------------------------------
+
+from cite_review import _normalize_evidence, _support_check  # noqa: E402
+
+
+def _hearing_rows(n):
+    return [{"label": f"Hearing {i}",
+             "cells": {"Judge": {"value": "Berg", "item": f"R{40 + i}",
+                                 "page": 1, "quote": "BEFORE THE HONORABLE"},
+                       "Present": {"value": "appears", "item": f"R{40 + i}",
+                                   "page": 2, "quote": "Mr. X appears",
+                                   "strength": "inferred" if i == 2
+                                   else "direct"}}}
+            for i in range(1, n + 1)]
+
+
+def _ledger(tmp_path, claims):
+    p = tmp_path / "facts.json"
+    p.write_text(json.dumps(claims))
+    return _load_facts(p)
+
+
+class TestEvidenceTable:
+    def test_cells_flatten_to_sources_in_row_order(self):
+        ev, srcs = _normalize_evidence(
+            {"kind": "count", "expected": 3, "unit": "hearing",
+             "columns": ["Judge", "Present"], "rows": _hearing_rows(3)}, [])
+        assert ev["columns"] == ["Judge", "Present"]
+        assert len(srcs) == 6
+        assert [c["src"] for r in ev["rows"] for c in r["cells"]] == \
+            list(range(6))
+        assert srcs[0]["raw"] == "R41, p. 1"
+        assert srcs[1]["_label"] == "R41, p. 2 — Hearing 1 · Present"
+        assert ev["rows"][1]["cells"][1]["strength"] == "inferred"
+
+    def test_completeness_and_extra_ledger_sources_are_kept(self):
+        extra = {"raw": "R9, p. 1", "item": "R9", "page": 1}
+        ev, srcs = _normalize_evidence(
+            {"rows": _hearing_rows(1),
+             "completeness": {"basis": "clerk's index lists one transcript",
+                              "item": "R36", "page": 1}}, [extra])
+        assert ev["completeness"]["src"] == 2
+        assert srcs[2]["item"] == "R36"
+        assert srcs[3] is extra
+
+    def test_columns_named_only_in_rows_are_discovered(self):
+        ev, _ = _normalize_evidence({"rows": _hearing_rows(1)}, [])
+        assert ev["columns"] == ["Judge", "Present"]
+
+    @pytest.mark.parametrize("bad", [
+        None, "six hearings", [], {}, {"rows": []}, {"rows": ["x"]},
+        {"rows": [{"label": "a"}]},
+    ])
+    def test_malformed_table_falls_back_to_plain_sources(self, bad):
+        srcs = [{"raw": "R1"}]
+        ev, out = _normalize_evidence(bad, srcs)
+        assert ev is None and out is srcs
+
+    def test_missing_cell_and_sourceless_cell(self):
+        rows = [{"label": "a", "cells": {"Judge": "Olson"}},
+                {"label": "b", "cells": {}}]
+        ev, srcs = _normalize_evidence(
+            {"columns": ["Judge"], "rows": rows}, [])
+        assert srcs == []
+        assert ev["rows"][0]["cells"][0] == {
+            "value": "Olson", "strength": "", "src": None}
+        assert ev["rows"][1]["cells"][0] is None
+
+
+class TestSupportCheck:
+    def test_count_claim_with_too_few_sources_is_flagged(self, tmp_path):
+        f = _ledger(tmp_path, [{
+            "para": "9", "result": "Verified",
+            "claim": "Doe appeared at six hearings before three judges.",
+            "sources": [{"raw": "R37, p. 1"}, {"raw": "R38, p. 1"},
+                        {"raw": "R40, p. 1"}]}])[0]
+        assert "six hearings" in f["support_warning"]
+        assert "3 source(s)" in f["support_warning"]
+
+    def test_enumerated_table_clears_the_flag(self, tmp_path):
+        f = _ledger(tmp_path, [{
+            "para": "9", "result": "Verified (enumerated 6 of 6)",
+            "claim": "Doe appeared at six hearings before three judges.",
+            "evidence": {"kind": "count", "expected": 6, "unit": "hearing",
+                         "rows": _hearing_rows(6)}}])[0]
+        assert f["support_warning"] is None
+        assert f["support"] == "enumerated"
+        assert len(f["sources"]) == 12
+
+    def test_short_table_is_a_sample_and_is_flagged(self, tmp_path):
+        f = _ledger(tmp_path, [{
+            "para": "9", "result": "Verified", "claim": "Six hearings.",
+            "evidence": {"expected": 6, "unit": "hearing",
+                         "rows": _hearing_rows(3)}}])[0]
+        assert f["support"] == "sampled"
+        assert "6 hearing(s)" in f["support_warning"]
+        assert "3 row(s)" in f["support_warning"]
+
+    def test_cell_without_a_source_is_flagged(self):
+        ev, srcs = _normalize_evidence(
+            {"columns": ["Judge"],
+             "rows": [{"label": "a", "cells": {"Judge": "Olson"}}]}, [])
+        w = _support_check({"result": "verified", "result_label": "Verified",
+                            "claim": "x", "sources": srcs, "evidence": ev})
+        assert w == "1 evidence cell(s) cite no source"
+
+    def test_negative_claim_reported_as_plain_verified(self, tmp_path):
+        f = _ledger(tmp_path, [{
+            "para": "5", "result": "Verified",
+            "claim": "Doe did not request an interpreter at any hearing.",
+            "sources": [{"raw": "R42"}]}])[0]
+        assert "at any hearing" in f["support_warning"]
+
+    def test_absence_label_or_searched_table_clears_it(self, tmp_path):
+        claim = "Doe did not request an interpreter at any hearing."
+        a, b, c = _ledger(tmp_path, [
+            {"para": "5", "claim": claim, "sources": [{"raw": "R42"}],
+             "result": "Verified by absence (searched: all transcripts)"},
+            {"para": "5", "claim": claim, "result": "Verified",
+             "evidence": {"kind": "absence", "searched": "interpret, English",
+                          "rows": _hearing_rows(2)}},
+            {"para": "5", "claim": claim, "result": "Verified",
+             "evidence": {"kind": "absence", "rows": _hearing_rows(2)}}])
+        assert a["support_warning"] is None and a["support"] == "absence"
+        assert b["support_warning"] is None and b["support"] == "absence"
+        assert "what was searched" in c["support_warning"]
+
+    @pytest.mark.parametrize("claim", [
+        "The court sentenced him to seven years on each delivery count.",
+        "He pled guilty to two counts of delivery.",
+        "A search found about 1,200 more pills.",
+        "Doe told the court that no one had threatened him.",
+        "He said he never saw the notice.",
+        "The court denied the motion.",
+    ])
+    def test_ordinary_claims_are_not_flagged(self, tmp_path, claim):
+        f = _ledger(tmp_path, [{"para": "1", "claim": claim,
+                                "result": "Verified",
+                                "sources": [{"raw": "R1"}]}])[0]
+        assert f["support_warning"] is None
+
+    def test_only_verified_results_are_checked(self, tmp_path):
+        f = _ledger(tmp_path, [{
+            "para": "9", "result": "Discrepancy",
+            "claim": "Doe appeared at six hearings.", "sources": []}])[0]
+        assert f["support_warning"] is None and f["support"] is None
+
+
+class TestBuildHtmlEvidence:
+    def _page(self, tmp_path):
+        facts = _ledger(tmp_path, [{
+            "para": "5", "result": "Verified (enumerated 2 of 2)",
+            "claim": "The court held two hearings",
+            "draft_quote": "the court denied Gion’s motion",
+            "evidence": {"kind": "count", "expected": 2, "unit": "hearing",
+                         "rows": _hearing_rows(2)}}])
+        return _build_html("t", CITES, _split_paragraphs(OPINION), "k",
+                           OPINION, facts=facts)
+
+    def test_evidence_reaches_the_page_with_source_indexes(self, tmp_path):
+        html_str = self._page(tmp_path)
+        m = re.search(r"const DATA = (\[.*?\]);\n", html_str, re.DOTALL)
+        f = [d for d in json.loads(m.group(1)) if d.get("kind") == "fact"][0]
+        assert f["support"] == "enumerated" and f["support_warning"] is None
+        assert f["evidence"]["expected"] == 2
+        assert [c["src"] for r in f["evidence"]["rows"]
+                for c in r["cells"]] == [0, 1, 2, 3]
+        assert f["sources"][1]["pin"] == "R41, p. 2"
+        assert f["sources"][1]["label"].endswith("Hearing 1 · Present")
+        assert "ev-table" in html_str
+
+    def test_page_with_evidence_parses(self, tmp_path):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not on PATH")
+        scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
+                             self._page(tmp_path), re.DOTALL)
+        assert scripts
+        for n, js in enumerate(scripts):
+            f = tmp_path / f"ev_{n}.js"
+            f.write_text(js, encoding="utf-8")
+            r = subprocess.run([node, "--check", str(f)],
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+
+    def test_fact_without_evidence_is_unchanged(self):
+        paras = _split_paragraphs(OPINION)
+        html_str = _build_html("t", CITES, paras, "k", OPINION, facts=_facts())
+        m = re.search(r"const DATA = (\[.*?\]);\n", html_str, re.DOTALL)
+        f = [d for d in json.loads(m.group(1)) if d.get("kind") == "fact"][0]
+        assert f["evidence"] is None and f["support"] is None
+        assert f["sources"][0]["label"] == "R243, p. 6"

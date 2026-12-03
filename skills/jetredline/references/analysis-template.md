@@ -119,7 +119,9 @@ This run could not reach the sources below, so the checks that depend on them fe
 
 | ¶ | Claim | Source Document(s) | Result | Notes |
 |---|-------|-------------------|--------|-------|
-| [¶ ref] | [Factual assertion from document] | [Record doc, brief, or transcript with pinpoint cite] | Verified / Unverified / Discrepancy | [Explanation if discrepancy or unverified] |
+| [¶ ref] | [Factual assertion from document] | [Record doc, brief, or transcript with pinpoint cite] | Verified / Verified (enumerated N of N) / Verified (sampled k of N) / Verified by absence (searched: …) / Unverified / Discrepancy | [Explanation if discrepancy or unverified] |
+
+Carry the Pass 4 result wording through unchanged. A count or a negative keeps its qualifier — `Verified (enumerated 6 of 6)`, `Verified (sampled 3 of 6)`, `Verified by absence (searched: …)` — and is never shortened to plain `Verified`: a sample and a search are weaker than an enumeration, and the HTML report badges them as partial.
 
 **Summary:** [X] facts checked. [Y] verified. [Z] discrepancies. [W] unverified. [If any source not fully ingested: "Coverage incomplete — [file] not reviewed; see ⚠ Source Materials Not Reviewed."]
 

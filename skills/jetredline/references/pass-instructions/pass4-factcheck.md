@@ -40,6 +40,29 @@ this" — the wrong conclusion, reached invisibly.
 |---|-------|-------------------|--------|-------|
 | [¶ ref] | [Factual assertion] | [Source with pinpoint cite] | Verified / Unverified / Discrepancy | [Explanation] |
 
+## Composite claims: counts and negatives
+
+Some claims cannot be proved by one passage. "Doe appeared at six hearings before three judges" needs six hearings, the judge at each, and his presence at each. "He did not request an interpreter at any hearing" needs every hearing looked at. Three sources under a "Verified" label is a sample, and a sample reads as proof to the reviewer. Treat a claim as **composite** when it:
+
+- **counts** things the record proves one at a time (hearings, judges, motions, continuances, orders, notices, witnesses, occasions); or
+- is a **negative or universal** ("never," "at no time," "at any hearing," "no one objected," "every notice").
+
+A number that is a term of something else is not a count: "seven years," "two counts of delivery," and "about 1,200 pills" are each proved by the one passage that says so. A negative inside reported speech ("he said he never saw the notice") is proved by the passage that reports it.
+
+For a composite claim:
+
+1. **Enumerate, do not sample.** Find one piece of evidence per thing counted: for six hearings, six rows. If one source itself states the total (a clerk's index listing six transcripts), cite it for the total and still enumerate what the claim says about each (the judge, the appearance).
+2. **Record a negative as a search.** List each place the thing would appear if it existed and say what you searched for.
+3. **Name the weak row.** When a row rests on inference (the transcript has no appearance notation, but the court addresses the defendant), mark it `inferred` and say why in the Notes.
+4. **Say whether the list is complete.** Enumerating six hearings does not prove there was no seventh. If a register of actions or the clerk's index shows the list is complete, cite it as `completeness`. If nothing does, leave it out; the review page then says completeness is not shown.
+5. **Use the result that matches the support.** In the Result column and the ledger:
+   - `Verified (enumerated N of N)`: every counted element has its own evidence.
+   - `Verified (sampled k of N)`: you checked some and are reporting the rest on inference. Never write plain `Verified` over a sample.
+   - `Verified by absence (searched: …)`: a negative, with what was searched.
+   - `Discrepancy`: the enumeration comes out different from the claim (five hearings, not six).
+
+The page generator checks this mechanically: a verified claim that counts more than its ledger entry cites, or a negative reported as plain `Verified`, is badged **under-supported** on the review page and reported on stderr.
+
 - Return the completed table with a summary line: [X] facts checked, [Y] verified, [Z] discrepancies, [W] unverified.
 - **Also Write a structured facts ledger** to `<TMPDIR>/facts.json` (the caller's prompt supplies the TMPDIR path) — the citation-review page renders it as a factual-assertion review section with the cited record/brief PDFs embedded at the cited spot. A JSON array, one object per claim:
   - `para` — the draft ¶ ref (string, e.g. `"5"` or `"23, 25"`)
@@ -51,6 +74,27 @@ this" — the wrong conclusion, reached invisibly.
     **For anything that is not a record item or a brief, add `file`** — the source PDF's filename as it sits in the case directory (`"file": "Register-of-Actions.pdf"`). `item` alone is resolved by matching its text against filenames, which works for `R243` and for a brief the manifest knows, and is guesswork for everything else. `file` is checked first and settles it.
 
     **Write record items with the `R` prefix in `item`** — `"R243"`, not `"243"`. A bare number is indistinguishable from a docket number, so it resolves against the brief manifest instead of the record directory. (The loader recovers the prefix from `raw` when `raw` names the same item, but do not rely on that: set `item` correctly.)
+  - `evidence` — **for a composite claim only** (see "Composite claims" above): the table the review page renders beside the PDF, one row per thing counted or place searched. When you write `evidence`, omit `sources`; the page builds them from the cells.
+
+    ```json
+    "evidence": {
+      "kind": "count",
+      "expected": 6,
+      "unit": "hearing",
+      "columns": ["Judge", "Defendant present"],
+      "rows": [
+        {"label": "Jan. 6, 2025",
+         "cells": {
+           "Judge": {"value": "Olson", "item": "R12", "page": 1,
+                     "quote": "BEFORE THE HONORABLE JANE OLSON, DISTRICT JUDGE"},
+           "Defendant present": {"value": "appears from the jail", "item": "R12", "page": 7,
+                     "quote": "Mr. Doe appears from the", "strength": "direct"}}}
+      ],
+      "completeness": {"basis": "clerk's index lists six transcripts", "item": "R36", "page": 1}
+    }
+    ```
+
+    `kind` is `count` or `absence`. `expected` is the number the claim asserts (omit it for an absence). `unit` is the singular noun for a row. Each cell is a source object (`item`, `page`, `quote`, and `file` or `para_pin` as above) plus `value`, the short answer the cell gives (the judge's name, "appears," "no request"), and optionally `strength`: `direct`, or `inferred` when the passage supports the cell only by inference. A cell's `quote` should be a single line of the source so the viewer can highlight it. For `kind: "absence"`, add `"searched"`: the terms and the files searched (`"'interpret', 'English', 'language' in all six transcripts and both registers"`); cells may omit `quote`, since there is nothing to highlight. `completeness` is optional.
 - **Also return an Ingestion Status table** (one row per source PDF) so the caller can reconcile coverage:
 
 | Source file | Pages | Ingestion | Method |

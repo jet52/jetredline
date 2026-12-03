@@ -1415,6 +1415,210 @@ def _normalize_result(raw: str | None) -> str:
     return "unverified"
 
 
+# --- Composite facts: evidence tables and the support check ----------------
+#
+# "Doe appeared at six hearings before three judges" is not proved by one
+# passage, or by three. A claim that counts things needs one piece of evidence
+# per thing counted; a claim that something never happened needs to say where
+# it was looked for. The ledger carries that as an ``evidence`` table, the page
+# renders it beside the PDF, and ``_support_check`` warns when a counted claim
+# arrives with fewer sources than it counts.
+
+_SRC_KEYS = ("raw", "item", "file", "page", "para_pin", "quote")
+
+
+def _cell_source(cell: dict, label: str) -> dict | None:
+    """The source object an evidence cell carries, or None if it cites none."""
+    src = {k: cell[k] for k in _SRC_KEYS if cell.get(k) not in (None, "")}
+    if not (src.get("item") or src.get("file") or src.get("raw")):
+        return None
+    if not src.get("raw"):
+        page = src.get("page")
+        src["raw"] = str(src.get("item") or src.get("file")) + (
+            f", p. {page}" if isinstance(page, int) else "")
+    src["_label"] = f"{src['raw']} — {label}"
+    return src
+
+
+def _normalize_evidence(raw, ledger_sources: list[dict]):
+    """Validate a claim's ``evidence`` table.
+
+    Returns ``(evidence, sources)``. ``sources`` is the flat list the rest of
+    the pipeline resolves and renders: one entry per cell that cites a source,
+    in row order, then the completeness source, then any ledger source the
+    table does not already carry. Each cell records its index into that list
+    (``src``), which is how the page ties a table cell to a PDF. A malformed
+    table yields ``(None, ledger_sources)``: the fact then renders as before.
+    """
+    if not isinstance(raw, dict):
+        return None, ledger_sources
+    rows_in = [r for r in raw.get("rows") or [] if isinstance(r, dict)]
+    if not rows_in:
+        return None, ledger_sources
+    kind = str(raw.get("kind") or "count").strip().lower()
+    if kind not in ("count", "absence"):
+        kind = "count"
+    columns = [str(c).strip() for c in raw.get("columns") or []
+               if str(c).strip()]
+    for r in rows_in:
+        cells = r.get("cells")
+        if isinstance(cells, dict):
+            for k in cells:
+                if str(k).strip() and str(k).strip() not in columns:
+                    columns.append(str(k).strip())
+    if not columns:
+        return None, ledger_sources
+
+    sources: list[dict] = []
+    rows = []
+    for n, r in enumerate(rows_in, 1):
+        label = str(r.get("label") or n).strip()
+        cells_in = r.get("cells") if isinstance(r.get("cells"), dict) else {}
+        cells_in = {str(k).strip(): v for k, v in cells_in.items()}
+        cells = []
+        for col in columns:
+            c = cells_in.get(col)
+            if isinstance(c, str):
+                c = {"value": c}
+            if not isinstance(c, dict):
+                cells.append(None)
+                continue
+            src = _cell_source(c, f"{label} · {col}")
+            idx = None
+            if src:
+                idx = len(sources)
+                sources.append(src)
+            strength = str(c.get("strength") or "").strip().lower()
+            cells.append({
+                "value": str(c.get("value") or "").strip(),
+                "strength": strength if strength in ("direct", "inferred")
+                else "",
+                "src": idx,
+            })
+        rows.append({"label": label, "cells": cells})
+
+    completeness = None
+    c = raw.get("completeness")
+    if isinstance(c, str):
+        c = {"basis": c}
+    if isinstance(c, dict) and (c.get("basis") or c.get("item")
+                                or c.get("file")):
+        src = _cell_source(c, "completeness")
+        idx = None
+        if src:
+            idx = len(sources)
+            sources.append(src)
+        completeness = {"basis": str(c.get("basis") or "").strip(),
+                        "src": idx}
+
+    def _key(s):
+        return (s.get("item"), s.get("file"), s.get("page"), s.get("quote"))
+    seen = {_key(s) for s in sources}
+    for s in ledger_sources:
+        if _key(s) not in seen:
+            seen.add(_key(s))
+            sources.append(s)
+
+    expected = raw.get("expected")
+    if isinstance(expected, bool) or not isinstance(expected, int) \
+            or expected < 1:
+        expected = None
+    return {
+        "kind": kind,
+        "expected": expected,
+        "unit": str(raw.get("unit") or "").strip(),
+        "columns": columns,
+        "rows": rows,
+        "completeness": completeness,
+        "searched": str(raw.get("searched") or "").strip(),
+    }, sources
+
+
+_NUM_WORDS = {w: n for n, w in enumerate(
+    ("two three four five six seven eight nine ten eleven twelve thirteen "
+     "fourteen fifteen sixteen seventeen eighteen nineteen twenty").split(), 2)}
+# Things a record proves one at a time. Kept short on purpose: "seven years"
+# and "two counts" are terms of a sentence and a charge, not elements a
+# reviewer would look up one by one, and a warning that fires on those would
+# teach the reader to ignore it.
+_COUNT_NOUNS = (
+    "hearings|appearances|judges|occasions|times|continuances|motions|"
+    "requests|orders|notices|letters|filings|witnesses|exhibits|affidavits|"
+    "transcripts|conferences|trials|attempts|warnings|payments|visits|"
+    "incidents|meetings|calls|objections")
+_COUNT_RE = re.compile(
+    r"\b(" + "|".join(_NUM_WORDS) + r"|\d{1,2})\s+(?:[a-z'’-]+\s+){0,2}?("
+    + _COUNT_NOUNS + r")\b", re.IGNORECASE)
+_UNIVERSAL_RE = re.compile(
+    r"\b(?:at (?:any|no|every|each) (?:hearing|time|point|stage)|never|"
+    r"(?:no one|nobody) (?:raised|objected|requested|asked|moved|suggested|"
+    r"filed|mentioned|questioned)|not once|"
+    r"in (?:any|every) (?:filing|hearing))\b",
+    re.IGNORECASE)
+# A negative inside reported speech ("told the court he never ...") is proved
+# by the passage that reports it, not by a search of the record.
+_SPEECH_RE = re.compile(
+    r"\b(?:said|told|stated|testified|answered|claimed|argued|argues|"
+    r"asserted|asserts|contends|contended)\b", re.IGNORECASE)
+
+
+def _support_kind(result_label: str, evidence: dict | None) -> str | None:
+    """How a verified result was reached: enumerated, sampled, or absence."""
+    s = (result_label or "").lower()
+    if "sampl" in s:
+        return "sampled"
+    if "absence" in s:
+        return "absence"
+    if "enumerat" in s:
+        return "enumerated"
+    if evidence:
+        return "absence" if evidence["kind"] == "absence" else "enumerated"
+    return None
+
+
+def _support_check(fact: dict) -> str | None:
+    """Say why a verified composite claim is under-supported, or None.
+
+    Mechanical and deliberately conservative: it can show that a claim counts
+    more than the ledger cites, never that the cited passages are right.
+    """
+    if fact.get("result") != "verified":
+        return None
+    ev = fact.get("evidence")
+    if ev:
+        n, exp = len(ev["rows"]), ev["expected"]
+        if exp and n < exp:
+            return (f"the claim counts {exp} {ev['unit'] or 'element'}(s); "
+                    f"the evidence table has {n} row(s)")
+        empty = sum(1 for r in ev["rows"] for c in r["cells"]
+                    if c is None or c["src"] is None)
+        if empty:
+            return f"{empty} evidence cell(s) cite no source"
+        if ev["kind"] == "absence" and not ev["searched"]:
+            return "an absence claim that does not say what was searched"
+        return None
+    label = (fact.get("result_label") or "").lower()
+    if "sampl" in label or "absence" in label or "enumerat" in label:
+        return None  # the ledger already says how far its support goes
+    claim = fact.get("claim") or ""
+    sources = fact.get("sources") or []
+    best = None
+    for m in _COUNT_RE.finditer(claim):
+        tok = m.group(1).lower()
+        n = _NUM_WORDS.get(tok) or (int(tok) if tok.isdigit() else 0)
+        if n >= 2 and (best is None or n > best[0]):
+            best = (n, m.group(1), m.group(2))
+    if best and len(sources) < best[0]:
+        return (f"the claim counts {best[1]} {best[2]}; the ledger cites "
+                f"{len(sources)} source(s) and has no evidence table")
+    m = _UNIVERSAL_RE.search(claim)
+    if m and not _SPEECH_RE.search(claim[:m.start()]):
+        return (f"a negative or universal claim (“{m.group(0)}”) "
+                "reported as plain Verified; the ledger does not say what "
+                "was searched")
+    return None
+
+
 def _load_facts(path: Path) -> list[dict]:
     """Load and normalize the Pass 4 facts ledger.
 
@@ -1428,7 +1632,8 @@ def _load_facts(path: Path) -> list[dict]:
         if not isinstance(c, dict) or not c.get("claim"):
             continue
         sources = [s for s in c.get("sources") or [] if isinstance(s, dict)]
-        facts.append({
+        evidence, sources = _normalize_evidence(c.get("evidence"), sources)
+        fact = {
             "para": str(c.get("para") or "").strip(),
             "claim": str(c["claim"]).strip(),
             "draft_quote": (c.get("draft_quote") or "").strip(),
@@ -1436,7 +1641,16 @@ def _load_facts(path: Path) -> list[dict]:
             "result_label": (c.get("result") or "").strip() or "unverified",
             "note": (c.get("note") or "").strip(),
             "sources": sources,
-        })
+            "evidence": evidence,
+        }
+        fact["support"] = (_support_kind(fact["result_label"], evidence)
+                           if fact["result"] == "verified" else None)
+        fact["support_warning"] = _support_check(fact)
+        if (evidence and evidence["expected"]
+                and len(evidence["rows"]) < evidence["expected"]
+                and fact["support"] == "enumerated"):
+            fact["support"] = "sampled"  # fewer rows than counted is a sample
+        facts.append(fact)
     return facts
 
 
@@ -2307,6 +2521,51 @@ body.resizing iframe { pointer-events:none; }
 .fact-banner.discrepancy { border-left:3px solid var(--flagged); }
 .fact-banner.verified { border-left:3px solid var(--verified); }
 .fact-banner.unverified { border-left:3px solid var(--skipped); }
+/* Composite facts: evidence table beside the PDF. Amber marks a caution and
+   is always paired with a glyph or a word, never colour alone. */
+.fact-banner.clamp { max-height:3.6em; overflow:hidden; cursor:pointer; }
+.fact-warn {
+  flex-shrink:0; padding:6px 14px; font-size:12px; line-height:1.4;
+  background:#4a3a12; color:#ffd98a; border-left:3px solid #e8b931;
+  border-bottom:1px solid var(--border);
+}
+.ev-split { flex:1; display:flex; min-height:0; }
+.ev-left { display:flex; flex-direction:column; min-width:240px; overflow:auto; }
+.ev-left .fact-banner:not(.clamp) { max-height:none; overflow:visible; cursor:pointer; }
+.ev-drag { width:6px; flex-shrink:0; cursor:col-resize; background:var(--border); }
+.ev-drag:hover { background:var(--accent-dim); }
+.ev-right { flex:1; min-width:0; display:flex; flex-direction:column; }
+.ev-head { flex-shrink:0; padding:8px 10px 4px; font-size:12px; }
+.ev-table { border-collapse:collapse; width:100%; font-size:12px; table-layout:fixed; }
+.ev-table th:first-child { width:26px; }
+.ev-table th:nth-child(2) { width:108px; text-transform:capitalize; }
+.ev-table th {
+  text-align:left; padding:4px 8px; font-weight:600; color:var(--text-muted);
+  position:sticky; top:0; background:var(--surface);
+}
+.ev-table td { padding:5px 8px; border:1px solid var(--border); vertical-align:top; }
+.ev-table td.ev-row { white-space:nowrap; }
+.ev-cell { cursor:pointer; }
+.ev-cell:hover { background:var(--highlight); }
+.ev-cell.on { background:var(--accent-dim); outline:2px solid var(--accent); outline-offset:-2px; }
+.ev-cell.empty { cursor:default; color:var(--text-muted); }
+.ev-val { font-weight:600; }
+.ev-pin { color:var(--text-muted); font-size:11px; }
+.ev-q {
+  font-style:italic; font-size:11px; margin-top:2px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.ev-cell.on .ev-pin { color:var(--text); }
+.ev-inf {
+  display:inline-block; white-space:nowrap;
+  font-size:10px; font-weight:400; margin-left:4px; padding:0 4px;
+  border:1px dashed #e8b931; border-radius:3px; color:#ffd98a;
+}
+.ev-comp { flex-shrink:0; padding:6px 10px; font-size:12px; border-top:1px solid var(--border); }
+.ev-comp.on { background:var(--accent-dim); }
+.ev-comp[data-src] { cursor:pointer; }
+.ev-count { font-size:10px; color:var(--text-muted); margin-right:4px; }
+.typ.fact-warned { color:#ffd98a; margin-right:3px; }
 
 ::-webkit-scrollbar { width:6px; }
 ::-webkit-scrollbar-track { background:transparent; }
@@ -2492,8 +2751,16 @@ _JS = """\
         '<div class="dot' + (cs.status ? ' ' + cs.status : '') + '"></div>' +
         '<span class="lbl">' + esc(d.claim) + '</span>' +
         (d.para_num != null ? '<span class="ploc">&#xb6;' + d.para_num + '</span>' : '') +
+        (d.evidence ? '<span class="ev-count" title="Evidence rows' +
+          (d.evidence.expected ? ' of the number the claim counts' : '') + '">' +
+          d.evidence.rows.length +
+          (d.evidence.expected ? '/' + d.evidence.expected : '') + '</span>' : '') +
+        (d.support_warning ? '<span class="typ fact-warned" title="Under-supported: ' +
+          esc(d.support_warning) + '">&#9888;</span>' : '') +
         '<span class="typ fact-' + d.result + '" title="' +
-          esc(d.result_label) + '">' + esc(d.result) + '</span>';
+          esc(d.result_label) + '">' + esc(d.result) +
+          (d.support === 'sampled' ? ' &#9680;' : d.support === 'absence' ? ' &#8709;' : '') +
+          '</span>';
       item.title = d.claim + (d.note ? ' \\u2014 ' + d.note : '');
       item.addEventListener('click', () => navigate(i));
       listEl.appendChild(item);
@@ -2863,16 +3130,117 @@ _JS = """\
     } else if (d.kind === 'fact') {
       // One mode per cited record/brief source (PDF embedded at the cited
       // page with the evidence quote highlighted), then the Pass 4 detail.
-      var banner = '<div class="fact-banner ' + d.result + '">' +
-        '<b>' + esc(d.result_label) + '</b>' +
-        (d.note ? ' \\u2014 ' + esc(d.note) : '') + '</div>';
-      (d.sources || []).forEach(function(s) {
+      // A composite fact (a count, a negative) carries an evidence table:
+      // one row per thing counted, each cell tied to a source by index. The
+      // table sits left of the PDF and its cells are the source switcher, so
+      // the reviewer sees how much evidence there is before opening any of it.
+      var ev = d.evidence || null;
+      var srcs = d.sources || [];
+      var noteOpen = false;
+      var supportWord = {enumerated: 'enumerated', sampled: 'sampled',
+                         absence: 'by absence'}[d.support] || '';
+      function bannerHtml() {
+        return '<div class="fact-banner ' + d.result +
+          (ev && !noteOpen ? ' clamp' : '') + '"' +
+          (ev ? ' title="Click to expand or collapse the note"' : '') + '>' +
+          '<b>' + esc(d.result_label) + '</b>' +
+          (supportWord && d.result_label.toLowerCase().indexOf(supportWord) < 0
+            ? ' <i>(' + supportWord + ')</i>' : '') +
+          (d.note ? ' \\u2014 ' + esc(d.note) : '') + '</div>' +
+          (d.support_warning
+            ? '<div class="fact-warn">\\u26a0 <b>Under-supported:</b> ' +
+              esc(d.support_warning) + '.</div>' : '');
+      }
+      function evCell(c, cur) {
+        if (!c) return '<td class="ev-cell empty">\\u2014</td>';
+        var s = c.src != null ? srcs[c.src] : null;
+        if (!s) return '<td class="ev-cell empty"><span class="ev-val">' +
+          esc(c.value) + '</span><div class="ev-pin">no source cited</div></td>';
+        var q = s.quote || '';
+        return '<td class="ev-cell' + (c.src === cur ? ' on' : '') +
+          '" data-src="' + c.src + '">' +
+          '<span class="ev-val">' + esc(c.value || s.pin) + '</span>' +
+          (c.strength === 'inferred'
+            ? '<span class="ev-inf" title="This cell rests on an inference, ' +
+              'not a direct statement in the source.">\\u25d0 inferred</span>' : '') +
+          '<div class="ev-pin">' + esc(s.pin) +
+          (s.href ? '' : ' \\u2014 no PDF') + '</div>' +
+          (q ? '<div class="ev-q" title="' + esc(q) + '">\\u201c' +
+            esc(q) + '\\u201d</div>' : '') +
+          '</td>';
+      }
+      function evTable(cur) {
+        var n = ev.rows.length, absence = ev.kind === 'absence';
+        var head = '<div class="ev-head"><b>' +
+          (absence ? 'Evidence of absence' : 'Evidence') +
+          (ev.unit ? ' (' + esc(ev.unit) + ')' : '') + ':</b> ' + n +
+          (ev.expected ? ' of ' + ev.expected : '') +
+          (absence ? ' searched' : ' enumerated') +
+          '. Click a cell, or press h / l, to open its page.' +
+          (ev.searched ? '<br>Searched: ' + esc(ev.searched) : '') + '</div>';
+        var body = '<table class="ev-table"><tr><th>#</th><th>' +
+          esc(ev.unit || 'Item') + '</th>' +
+          ev.columns.map(function(c) { return '<th>' + esc(c) + '</th>'; }).join('') +
+          '</tr>' + ev.rows.map(function(r, i) {
+            return '<tr><td>' + (i + 1) + '</td><td class="ev-row">' +
+              esc(r.label) + '</td>' +
+              r.cells.map(function(c) { return evCell(c, cur); }).join('') + '</tr>';
+          }).join('') + '</table>';
+        var comp = ev.completeness;
+        var foot = comp
+          ? '<div class="ev-comp' + (comp.src === cur ? ' on' : '') + '"' +
+            (comp.src != null ? ' data-src="' + comp.src + '"' : '') +
+            '><b>Completeness:</b> ' + esc(comp.basis || 'see source') +
+            (comp.src != null && srcs[comp.src]
+              ? ' <span class="ev-pin">' + esc(srcs[comp.src].pin) + '</span>' : '') +
+            '</div>'
+          : (absence ? '' : '<div class="ev-comp"><b>Completeness:</b> not ' +
+            'shown. These rows do not prove there were no others.</div>');
+        return head + body + foot;
+      }
+      function paint(cur, right) {
+        if (!ev) { srcBody.innerHTML = bannerHtml() + right; return; }
+        srcBody.innerHTML = '<div class="ev-split"><div class="ev-left" ' +
+          'style="width:' + (window._evWidth || 42) + '%">' + bannerHtml() +
+          evTable(cur) + '</div><div class="ev-drag" title="Drag to resize">' +
+          '</div><div class="ev-right">' + right + '</div></div>';
+        var left = srcBody.querySelector('.ev-left');
+        var note = srcBody.querySelector('.fact-banner');
+        note.onclick = function() {
+          noteOpen = !noteOpen; note.classList.toggle('clamp', !noteOpen);
+        };
+        srcBody.querySelectorAll('[data-src]').forEach(function(el) {
+          el.onclick = function() { setMode(+el.getAttribute('data-src')); };
+        });
+        var on = srcBody.querySelector('.ev-cell.on, .ev-comp.on');
+        if (on && on.scrollIntoView) on.scrollIntoView({block: 'nearest'});
+        srcBody.querySelector('.ev-drag').onmousedown = function(e) {
+          e.preventDefault();
+          var box = srcBody.querySelector('.ev-split').getBoundingClientRect();
+          document.body.classList.add('resizing');
+          function move(m) {
+            var pct = (m.clientX - box.left) / box.width * 100;
+            window._evWidth = Math.max(20, Math.min(70, pct));
+            left.style.width = window._evWidth + '%';
+          }
+          function up() {
+            document.body.classList.remove('resizing');
+            document.removeEventListener('mousemove', move);
+            document.removeEventListener('mouseup', up);
+          }
+          document.addEventListener('mousemove', move);
+          document.addEventListener('mouseup', up);
+        };
+      }
+      srcs.forEach(function(s, si) {
         modes.push({
-          key: 'record', label: s.label, badge: 'record',
+          key: 'record',
+          label: (ev ? (si + 1) + '/' + srcs.length + ' \\u00b7 ' : '') + s.label,
+          badge: 'record',
           badgeTitle: 'Cited record/brief source, embedded from the case files.',
           url: null,
           render: function() {
-            srcBody.innerHTML = banner + (s.href
+            paint(si, s.href
               ? '<iframe src="' + esc(s.href) + '"></iframe>'
               : '<div class="no-local"><p>No PDF supplied for ' +
                 esc(s.label) + (s.quote
@@ -2894,12 +3262,12 @@ _JS = """\
               return '<div class="passage-caption">' + esc(s.label) +
                 '</div><blockquote>' + esc(s.quote) + '</blockquote>';
             }).join('');
-          srcBody.innerHTML = banner +
+          paint(-1,
             '<div class="passage-box">' +
             '<div class="passage-caption">Claim (draft \\u00b6 ' +
             esc(d.para_display || String(d.para_num || '')) +
             ')</div><blockquote>' + esc(d.claim) + '</blockquote>' + q +
-            '</div>';
+            '</div>');
         }});
     } else {
     if (d.ndlaw_url) modes.push({
@@ -3219,6 +3587,8 @@ _JS = """\
       if (d.kind === 'fact') {
         base.claim = d.claim;
         base.machine_result = d.result_label || null;
+        base.support = d.support || null;
+        base.support_warning = d.support_warning || null;
       } else {
         base.cite_text = d.cite_text;
         base.cite_type = d.cite_type || null;
@@ -3773,8 +4143,10 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                                        else "")
                 else:
                     href = base_url + _fact_source_hash(s)
+            pin = (s.get("raw") or s.get("item") or "source").strip()
             srcs.append({
-                "label": (s.get("raw") or s.get("item") or "source").strip(),
+                "label": (s.get("_label") or pin).strip(),
+                "pin": pin,
                 "href": href,
                 "page": s.get("page"),
                 "quote": (s.get("quote") or "").strip() or None,
@@ -3785,6 +4157,9 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             "claim": f["claim"],
             "result": f["result"],
             "result_label": f["result_label"],
+            "evidence": f.get("evidence"),
+            "support": f.get("support"),
+            "support_warning": f.get("support_warning"),
             "note": f["note"],
             "para_display": f.get("para") or "",
             "para_num": para_num,
@@ -4191,6 +4566,13 @@ def main():
         except (OSError, ValueError) as e:
             print(f"Warning: could not read --facts-json ({e}); "
                   "rendering without factual assertions.", file=sys.stderr)
+    under = [f for f in facts if f.get("support_warning")]
+    if under:
+        print(f"  Warning: {len(under)} verified fact(s) are under-supported "
+              "(badged on the page):", file=sys.stderr)
+        for f in under:
+            print(f"    ¶ {f['para'] or '?'}: {f['claim'][:70]} -- "
+                  f"{f['support_warning']}", file=sys.stderr)
 
     authorities: list[dict] = []
     if args.authorities_json:

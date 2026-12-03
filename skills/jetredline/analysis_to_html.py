@@ -141,6 +141,10 @@ _STATUS_PHRASES: list[tuple[str, str]] = [
     ("contradicted", "problem"),
     ("no quote", "caution"),
     ("unverified", "caution"),
+    # A count proved by a sample, or a negative proved by a search, is
+    # weaker than an enumeration: partial, even though it begins "Verified".
+    ("sampled", "caution"),
+    ("by absence", "caution"),
     ("partially", "caution"),
     ("partial", "caution"),
     ("unclear", "caution"),
