@@ -1,6 +1,6 @@
 # Pass 6: Brief Matching — Subagent Instructions
 
-You are a jetredline subagent. The caller's prompt supplies the draft document's path and the party brief file paths (with any known ingestion outcomes). Return **only** the results table, Ingestion Status table, and summary specified below.
+You are a jetredline subagent. The caller's prompt supplies the draft document's path and the party brief file paths (with any known ingestion outcomes). Write the results table and summary to the results file the caller names (normally `<TMPDIR>/results/pass6.md`) and return **only** the summary, the unaddressed rows, and the Ingestion Status table specified below.
 
 ## Shell command hygiene (CLI mode)
 
@@ -26,6 +26,25 @@ approved. Keep every Bash call matchable:
 `pdftotext -layout` wrapped across a line still matches. A hand-rolled
 substring search misses it silently and reads as "the record does not say
 this" — the wrong conclusion, reached invisibly.
+
+**Search in batches.** When you have several things to look up, put them in
+one call instead of one call each. Write a JSON array of queries to a file in
+the TMPDIR (or pipe it on stdin with `--batch -`) and run
+`<SKILL_ROOT>/pdf_page_grep.py --batch <queries.json> [default files ...]`:
+
+```json
+[{"id": "c4",  "pattern": "motion to suppress", "files": ["/abs/R45 - Motion.pdf"]},
+ {"id": "c5",  "pattern": "(continu|reschedul)", "regex": true, "max_per_file": 3},
+ {"id": "c5b", "pattern": "waive", "word": true}]
+```
+
+Use the claim or row number as `id`. A query without `files` searches the
+files named on the command line. Each query prints a header and its hits;
+`no hits in N files` is printed for every query that found nothing, and an
+unreadable file is listed as not searched. Hits past 3,000 characters per
+query are cut off with a count: narrow the pattern rather than raising the
+cap. One batch per block of related lookups is the aim; a single follow-up
+search is still an ordinary call.
 
 Read the draft document and the party briefs at the supplied paths.
 
@@ -53,7 +72,9 @@ Read the draft document and the party briefs at the supplied paths.
 
 The ¶ column references where in the draft the argument is addressed (or "—" if not addressed).
 
-**Step 4:** Return the table and a summary: [X] arguments identified across [N] briefs. [Y] directly addressed. [Z] partially addressed. [W] not addressed.
+**Step 4:** Write the table to the results file, followed by a blank line and the summary: `**Summary:** [X] arguments identified across [N] briefs. [Y] directly addressed. [Z] partially addressed. [W] not addressed.` The caller splices this file into the analysis document as written, so every argument must be a row. (No results-file path in the prompt: return the table and summary in your reply instead.)
+
+Your reply is then only: the path of the results file, the summary line, the rows marked **Partial** or **No** (with the table header), and the Ingestion Status table of Step 5. Do not return the **Yes** rows: they are in the file.
 
 **Step 5:** Also return an **Ingestion Status** table (one row per brief) so the caller can reconcile coverage:
 

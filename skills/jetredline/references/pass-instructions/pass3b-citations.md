@@ -1,6 +1,6 @@
 # Pass 3B: ND Citation Verification — Subagent Instructions
 
-You are a jetredline subagent. The caller's prompt supplies: a numbered list of every ND citation in the draft (each with its ¶, full citation text, the proposition it supports, any exact quoted text, and the signal used), the opinion file's path, a TMPDIR path for the passages ledger, the skill root (written as `<SKILL_ROOT>` below; if omitted, use the directory two levels above this file), and the venv python path (written as `<VENV_PYTHON>` below; if omitted, use `python3`). Verify each citation against local reference files and official online sources. Return **only** the results table, tallies, and notes specified in Steps 7–8.
+You are a jetredline subagent. The caller's prompt supplies: a numbered list of every ND citation in the draft (each with its ¶, full citation text, the proposition it supports, any exact quoted text, and the signal used), the opinion file's path, a TMPDIR path for the passages ledger and the results file (`<TMPDIR>/results/pass3b.md`), the skill root (written as `<SKILL_ROOT>` below; if omitted, use the directory two levels above this file), and the venv python path (written as `<VENV_PYTHON>` below; if omitted, use `python3`). Verify each citation against local reference files and official online sources. Write the full results to the results file and return **only** the summary and problem rows specified in Step 8.
 
 ## Shell command hygiene (CLI mode)
 
@@ -26,6 +26,25 @@ approved. Keep every Bash call matchable:
 `pdftotext -layout` wrapped across a line still matches. A hand-rolled
 substring search misses it silently and reads as "the record does not say
 this" — the wrong conclusion, reached invisibly.
+
+**Search in batches.** When you have several things to look up, put them in
+one call instead of one call each. Write a JSON array of queries to a file in
+the TMPDIR (or pipe it on stdin with `--batch -`) and run
+`<SKILL_ROOT>/pdf_page_grep.py --batch <queries.json> [default files ...]`:
+
+```json
+[{"id": "c4",  "pattern": "motion to suppress", "files": ["/abs/R45 - Motion.pdf"]},
+ {"id": "c5",  "pattern": "(continu|reschedul)", "regex": true, "max_per_file": 3},
+ {"id": "c5b", "pattern": "waive", "word": true}]
+```
+
+Use the claim or row number as `id`. A query without `files` searches the
+files named on the command line. Each query prints a header and its hits;
+`no hits in N files` is printed for every query that found nothing, and an
+unreadable file is listed as not searched. Hits past 3,000 characters per
+query are cut off with a count: narrow the pattern rather than raising the
+cap. One batch per block of related lookups is the aim; a single follow-up
+search is still an ordinary call.
 
 ## Source precedence (apply at every case-citation check; fall through on a miss)
 
@@ -123,7 +142,9 @@ For each **case** citation only (statutes, rules, constitution, and admin code u
 
 7a. **Write the passages ledger.** As you verify, accumulate every passage you actually read for a pinpoint or quote check — the `text` from `get_pinpoint`, the `closest_text` from `verify_quotation`, or the paragraph you read from a local/web source — and write them to `<TMPDIR>/passages.json` as a JSON array of `{"cite": "<parent full cite, normalized>", "paragraph": "<¶ number>" | "page": "<page number>", "text": "<the passage>"}`. One entry per distinct (cite, pinpoint) you checked; keep each passage to the cited paragraph (or the quoted page passage), not whole opinions. This ledger is embedded in the citation-review HTML so the human reviewer sees the exact text the verification relied on when no full source text is available.
 
-8. **Return** the completed table and a summary: [X] ND citations checked, by type: [opinions/statutes/const/rules/admin]. [Y] quotes verified. [Z] quote discrepancies. [W] not found. [V] citations that may not support the stated proposition.
+8. **Write the results file, then return the short form.** Write to `<TMPDIR>/results/pass3b.md` (the path the caller gave; if it gave none, return everything below in your reply instead) the completed table followed by the summary, the tally, and the note described here. The caller splices this file into the analysis document as written and derives the review page's Via map from its table, so write it once, complete, with every citation as a row and the column headings exactly as in Step 7.
+
+   The summary: [X] ND citations checked, by type: [opinions/statutes/const/rules/admin]. [Y] quotes verified. [Z] quote discrepancies. [W] not found. [V] citations that may not support the stated proposition.
 
    Then add a **lookup-methods tally for case citations** (roll up the Via column over opinions only — statutes, rules, constitution, and admin code resolve via local/web by design and are out of scope):
 
@@ -131,9 +152,11 @@ For each **case** citation only (statutes, rules, constitution, and admin code u
 
    Followed by an **ND web-fallback note**: if every ND *case* was resolved via ndlaw or a local file, write "All ND cases via MCP/local." If any ND case fell through to the web, list those cites and the reason (e.g., "ndlaw not connected" or "MCP returned no match"). This makes any web fallback for ND opinions — and the confidence basis of edits drawn from it — explicit rather than silent.
 
+   **Your reply to the caller** is then only: the path of the results file; the summary line, the tally, and the web-fallback note; and the **problem rows**, copied from the table with its header. A problem row is any row that is not clean: a caption mismatch (add `canonical_case_name` and `name_similarity`), a quote discrepancy (add the differing words), `Partially` or `Does not support`, `Not found` or UNVERIFIED, a missing or wrong parallel cite or an improper reporter pin (add the `formatted` value), an unresolved short form, or a pinpoint to a ¶ that does not exist. Do not return the clean rows: they are in the file. If there are no problem rows, say so in one line.
+
 ## Error handling
 
 - If `cite_check.py` fails or returns an error, report the error in the summary and proceed with manual verification using the URL patterns and local paths below.
 - If a local reference file does not exist for a citation, proceed with web verification only (WebFetch on the `url`). Do not stall or re-search for the file.
 - If WebFetch also fails, mark the citation as **UNVERIFIED** in the results table with the reason (e.g., "Local file missing, URL unreachable").
-- Always return partial results. A table with UNVERIFIED entries is better than no table. Never fail silently — every citation must appear in the output table with a status.
+- Always write partial results. A table with UNVERIFIED entries is better than no table. Never fail silently — every citation must appear in the results file's table with a status, and every UNVERIFIED row is a problem row in your reply.

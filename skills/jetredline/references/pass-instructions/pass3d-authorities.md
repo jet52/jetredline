@@ -13,7 +13,7 @@ Permission allowlists match a command's **first token**; keep every Bash call ma
 - **Never `cd`.** Pass absolute paths instead.
 - **Never prefix a command with variable assignments** (`TMPDIR=… cmd`). Put the value in the argument directly.
 - **Invoke the venv python by the literal absolute path the caller gave you.**
-- **Prefer the shipped helpers to throwaway scripts** — `authorities.py`, `pdfsource.py`, `pdf_page_grep.py` cover this pass; a one-off `.py` in a temp dir yields an unmatchable command every time.
+- **Prefer the shipped helpers to throwaway scripts** — `authorities.py`, `pdfsource.py`, `pdf_page_grep.py` cover this pass (several string searches at once: `pdf_page_grep.py --batch <queries.json>`, a JSON array of `{"id", "pattern", "files"}` objects); a one-off `.py` in a temp dir yields an unmatchable command every time.
 - **Write absolute paths in full and quote any containing spaces.** `~` and `$HOME` are not expanded when matching.
 
 ## Step 1: Inventory the supplied PDFs

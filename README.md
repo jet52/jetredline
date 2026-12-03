@@ -280,8 +280,9 @@ jetredline/
 │       ├── textquality.py          # PDF text-layer triage: ok / image-only / corrupt (vendored)
 │       ├── pdfsource.py           # Supplied-source PDFs: probe/locate/extract/compact
 │       ├── authorities.py         # Pass 3D: inventory / candidates / match
-│       ├── pdf_page_grep.py        # Find a string in a PDF, report its page
+│       ├── pdf_page_grep.py        # Find strings in PDFs, report their pages (--batch: many searches, one call)
 │       ├── pdf_text_sidecars.py    # Write <file>.txt beside each PDF once, for Passes 4 and 6
+│       ├── pass_results.py         # Assemble what the delegated passes wrote: facts ledger, via map, report tables
 │       ├── hidden_scan.py          # Concealed-text scan: summary for the model, report for a person
 │       ├── hidden_docx.py          # .docx detectors (hidden formatting, background colour, tiny type)
 │       ├── hidden_text.py          # PDF visibility scan (vendored from jetbriefcheck; needs PyMuPDF)

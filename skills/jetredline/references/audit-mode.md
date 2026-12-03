@@ -29,7 +29,7 @@ Another skill (e.g., jetmemo) may invoke jetredline programmatically to audit a 
    ```json
    { "type": "replace", "para": 7, "old": "<shortest span unique within its paragraph>", "new": "<replacement>", "comment": "<optional — rule, e.g. Redbook §11.3; omit when the diff is self-evident>", "source_pass": "style" }
    ```
-   Keep `old` as short as it can be while remaining unique in its paragraph — the redline deletes and reinserts exactly that span. Omit `comment` for edits whose rationale the diff already shows.
+   `para` is the paragraph number a reader sees (the N of `[¶N]`, or of the memo's own numbering, in the text you were given), not a count of Word paragraphs; omit it where the text has no numbered paragraph. Keep `old` as short as it can be while remaining unique in its paragraph — the redline deletes and reinserts exactly that span. Omit `comment` for edits whose rationale the diff already shows.
    Include here **only** safe, mechanical Pass 2 replacements. Do **not** put analytical rewrites, restructuring proposals, or anything from Passes 1/3C/4/5/6 in this block. If a Pass 2 item is better expressed as a note than a direct substitution, route it to Part 2 instead.
 
    **Part 2 — Substantive Concerns (markdown).** Everything that needs human (caller) judgment, grouped under these headings (omit a heading if it has no findings):

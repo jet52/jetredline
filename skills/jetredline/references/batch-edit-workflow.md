@@ -10,7 +10,7 @@ SKILL.md Step 9 carries the command, the JSON shape, and the rules that matter o
 
 ## 9a. Collect all edits into a JSON file
 
-Gather Pass 2 edits (style/grammar), Pass 3A edits (citation format), Pass 5 edits (analytical rigor), Step 8a caption and parallel-cite corrections, and Step 8b treatment comments into a single JSON array:
+Gather your own edits — Pass 2 (style/grammar, when not delegated), Pass 3A (citation format), Pass 5 (analytical rigor), Step 8a caption and parallel-cite corrections, and Step 8b treatment comments — into a single JSON array. A delegated Pass 2 writes its entries to `<TMPDIR>/edits-pass2.json` itself, in this same format; do not copy them (9b applies both files in one run).
 ```json
 [
     {
@@ -36,6 +36,13 @@ Gather Pass 2 edits (style/grammar), Pass 3A edits (citation format), Pass 5 edi
 ```
 Write this JSON to `<TMPDIR>/edits.json`.
 
+**`para` is the paragraph number a reader sees.** It is the N of `[¶N]` at the start of the paragraph in the markdown `extract_text.py` produced (a literal ¶ marker, or Word's automatic numbering). It is not a count of Word paragraphs from the top of the file.
+
+- ¶ N covers the numbered paragraph and everything up to the next numbered one: a block quote or a heading that follows ¶ 12 is `"para": 12`.
+- Omit `para` for text with no ¶ of its own (the caption, counsel lines, anything before ¶ 1) and for a draft with no paragraph numbers. The whole document is then searched.
+- `para` says where to look first; it is never a licence to guess. Text that is not in the paragraph named but occurs in exactly one other is edited there, and the result reports it (`message`, and `para_found` with the ¶ it landed in). Text that occurs in several paragraphs, none of them the one named, makes the edit **fail**: correct `para` or lengthen the span.
+- A draft with no paragraph numbers keeps the old meaning as a fallback: `para` is tried as the 1-indexed Word paragraph.
+
 **Extraction markers.** `extract_text.py` marks headings (`# I`, `## A`) and block-quote lines (`> `) in the markdown. They are not in the .docx: keep them out of `old`, `new`, and `anchor`. `apply_edits.py` strips a leading marker copied by mistake when the text as written matches no paragraph, but a marker in the middle of a span still fails.
 
 **Span width.** `old` and `new` are applied literally: the tracked deletion covers exactly `old` and the insertion covers exactly `new`. Use the **shortest span that is unique within its paragraph** — a phrase or clause, not the surrounding sentence — so the strikethrough covers only what actually changed. If `old` turns out to repeat within its paragraph, the first occurrence is edited and the result carries `"matches": N`; lengthen the span and re-run if that picked the wrong one.
@@ -48,6 +55,8 @@ Directly on the original .docx (no unpack step):
 ```bash
 $VENV_PYTHON "$SKILL_DIR/apply_edits.py" --input <input.docx> --edits <TMPDIR>/edits.json --author "Claude" --output <output.docx>
 ```
+
+`--edits` takes one or more files and applies them in the order given, as one run. With a delegated Pass 2, write `--edits <TMPDIR>/edits-pass2.json <TMPDIR>/edits.json`. This is still a single execution against the original, so the single-session rule above holds. Each result then carries `source` (the file) and `source_index` (the edit's position in that file) beside the run-wide `edit_index`. Two edits over the same words cannot both apply: the later one fails. Fold them into one edit, remove the other entry from its file, and re-run from the original.
 
 **Nonbreaking spaces.** The space after `¶`/`§` should be a nonbreaking space (U+00A0), but this is **never** proposed as a tracked change — a change bar on every citation drowns out the substantive edits. Two dispositions, in order of preference:
 
@@ -78,13 +87,13 @@ Parse the JSON summary `apply_edits.py` prints on stdout. Its keys:
 | `nbsp_normalized` | spaces rewritten by `--normalize-nbsp` (0 without the flag) |
 | `edit_results` | one object per edit, in input order |
 
-Each `edit_results[]` object has `edit_index` (0-based position in the edits file), `status` (`ok` / `partial` / `skipped` / `error`), a `message` when there is something to report, and `matches` when the `old` span occurred more than once in its paragraph. With the 9b command's stdout redirected to a file, a one-line check:
+Each `edit_results[]` object has `edit_index` (0-based position in the run), `status` (`ok` / `partial` / `skipped` / `error`), a `message` when there is something to report, `matches` when the `old` span occurred more than once in its paragraph, `para_found` when the edit landed in a paragraph other than the one its `para` named, and, when more than one edits file was given, `source` and `source_index`. With the 9b command's stdout redirected to a file, a one-line check:
 
 ```bash
-$VENV_PYTHON -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['status'], d['edits_applied'], 'applied,', d['edits_failed'], 'failed'); [print(r['edit_index'], r['status'], r.get('message',''), r.get('matches','')) for r in d['edit_results'] if r['status']!='ok' or r.get('matches',1)>1]" <TMPDIR>/apply_summary.json
+$VENV_PYTHON -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['status'], d['edits_applied'], 'applied,', d['edits_failed'], 'failed'); [print(r['edit_index'], r['status'], r.get('message',''), r.get('matches',''), r.get('source',''), r.get('source_index','')) for r in d['edit_results'] if r['status']!='ok' or r.get('matches',1)>1 or 'para_found' in r]" <TMPDIR>/apply_summary.json
 ```
 
-If any edits failed, report them. Also check each result for a `matches` count above 1 — that edit landed on the first of several identical spans, so confirm it hit the intended one. If `--normalize-nbsp` was used, note `nbsp_normalized` for the Step 12 disclosure. Then validate the file:
+If any edits failed, report them. Also check each result for a `matches` count above 1 — that edit landed on the first of several identical spans, so confirm it hit the intended one. A result with `para_found` was applied outside the paragraph its `para` named because the text occurs nowhere else: confirm that paragraph is the one meant. If `--normalize-nbsp` was used, note `nbsp_normalized` for the Step 12 disclosure. Then validate the file:
 ```bash
 $VENV_PYTHON "$SKILL_DIR/ooxml_validate.py" <output.docx>
 ```
@@ -98,4 +107,4 @@ When the user asks for clickable / linked citations, add `hyperlink` edits to th
 ```
 Hyperlinks are a **non-tracked formatting overlay** — they wrap existing text (no tracked change) and are skipped automatically if the anchor is already inside a link or a tracked change. Only link citations that **passed** verification; never link an unverified or flagged cite. Requires .docx output (not available in web/analysis-only mode).
 
-The agent's job is: collect edits into JSON (1 Write call), run one command (1 Bash call).
+The agent's job is: collect its own edits into JSON (1 Write call), run one command over that file and any file a delegated pass wrote (1 Bash call).

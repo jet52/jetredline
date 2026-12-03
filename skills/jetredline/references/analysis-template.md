@@ -117,21 +117,33 @@ This run could not reach the sources below, so the checks that depend on them fe
 
 ## Fact Check
 
+<!-- include: pass4 -->
+
+[CLI: write the placeholder line above and nothing else for the table; `pass_results.py` puts the table and its **Summary:** line there (Step 10). Web or audit mode, where there is no results file, write the table yourself:]
+
 | ¶ | Claim | Source Document(s) | Result | Notes |
 |---|-------|-------------------|--------|-------|
 | [¶ ref] | [Factual assertion from document] | [Record doc, brief, or transcript with pinpoint cite] | Verified / Verified (enumerated N of N) / Verified (sampled k of N) / Verified by absence (searched: …) / Unverified / Discrepancy | [Explanation if discrepancy or unverified] |
 
 Carry the Pass 4 result wording through unchanged. A count or a negative keeps its qualifier — `Verified (enumerated 6 of 6)`, `Verified (sampled 3 of 6)`, `Verified by absence (searched: …)` — and is never shortened to plain `Verified`: a sample and a search are weaker than an enumeration, and the HTML report badges them as partial.
 
-**Summary:** [X] facts checked. [Y] verified. [Z] discrepancies. [W] unverified. [If any source not fully ingested: "Coverage incomplete — [file] not reviewed; see ⚠ Source Materials Not Reviewed."]
+**Summary:** [X] facts checked. [Y] verified. [Z] discrepancies. [W] unverified.
+
+[In either mode, add after the summary when any source was not fully ingested: "Coverage incomplete — [file] not reviewed; see ⚠ Source Materials Not Reviewed."]
 
 ## Brief Matching
+
+<!-- include: pass6 -->
+
+[CLI: the placeholder line only, as for Fact Check. Web or audit mode:]
 
 | ¶ | Argument | Party | Brief Source | Addressed | Notes |
 |---|----------|-------|-------------|-----------|-------|
 | [¶ ref] | [Argument/contention] | [Appellant/Appellee] | [Brief, pp. X–Y] | Yes / Partial / No | [Explanation] |
 
-**Summary:** [X] arguments identified. [Y] directly addressed. [Z] partially addressed. [W] not addressed. [If any brief not fully ingested: "Coverage incomplete — [brief] not reviewed; that party's arguments are unverified. See ⚠ Source Materials Not Reviewed."]
+**Summary:** [X] arguments identified. [Y] directly addressed. [Z] partially addressed. [W] not addressed.
+
+[In either mode, add after the summary when any brief was not fully ingested: "Coverage incomplete — [brief] not reviewed; that party's arguments are unverified. See ⚠ Source Materials Not Reviewed."]
 
 [Or: "No briefs provided — brief matching skipped."]
 ```
@@ -227,9 +239,13 @@ Carry the Pass 4 result wording through unchanged. A count or a negative keeps i
 ```
 ## Citation Verification
 
-| ¶ | Citation | Type | Quote Check | Supports? | Source Link | Notes |
-|---|----------|------|-------------|-----------|-------------|-------|
-| [¶] | [Citation text] | Opinion / Statute / Const. / Rule / Admin. | Verified / Discrepancy / No quote / Not found | Supports / Partially / Does not support | [Markdown hyperlink: `[normalized](url)` from lookup plan] | [Explanation] |
+<!-- include: pass3b -->
+
+[CLI: the placeholder line only. The Pass 3B results file carries the table (with its Caption Check and Via columns), the summary, the lookup-methods tally, and the ND web-fallback note. Web or audit mode, write them yourself:]
+
+| ¶ | Citation | Type | Caption Check | Quote Check | Supports? | Via | Source Link | Notes |
+|---|----------|------|---------------|-------------|-----------|-----|-------------|-------|
+| [¶] | [Citation text] | Opinion / Statute / Const. / Rule / Admin. | Matches / Mismatch: official is [X] / N/A | Verified / Discrepancy / No quote / Not found | Supports / Partially / Does not support | ndlaw / CourtListener / local / web / not found | [Markdown hyperlink: `[normalized](url)` from lookup plan] | [Explanation] |
 
 **Summary:** [X] ND citations checked, by type: [opinions/statutes/const/rules/admin]. [Y] quotes verified. [Z] quote discrepancies. [W] not found. [V] unsupported propositions.
 
@@ -258,7 +274,9 @@ Carry the Pass 4 result wording through unchanged. A count or a negative keeps i
 –End Analysis–
 ```
 
-Also carry into the Citation Verification section: the Pass 3B lookup-methods tally (`ndlaw / CourtListener / local / web / not found`), its ND web-fallback note, and — when Pass 3C ran — a short "Negative-treatment check" subsection listing flagged cases with their signal and citing opinion, noting that `unresolved` cites were not checked (or the "not run (ndlaw unavailable)" line when it did not).
+**Placeholders (CLI).** A line reading `<!-- include: pass3b -->`, `<!-- include: pass4 -->`, or `<!-- include: pass6 -->`, alone on its line, is replaced by `pass_results.py render` with `<TMPDIR>/results/<name>.md` (Step 10). Write the placeholder only for a pass that ran; for one that did not, write its "skipped" or "not provided" line. Never write both the placeholder and a hand-typed copy of the same table. If `render` reports a results file missing, the notice it leaves in the document stays there, and the Step 12 summary says which section was not assembled.
+
+The Citation Verification section also holds the Pass 3B lookup-methods tally (`ndlaw / CourtListener / local / web / not found`) and its ND web-fallback note (both arrive with the placeholder in CLI mode), and — when Pass 3C ran — a short "Negative-treatment check" subsection listing flagged cases with their signal and citing opinion, noting that `unresolved` cites were not checked (or the "not run (ndlaw unavailable)" line when it did not).
 
 Do **not** hand-write a version/date line in the footer — the provenance stamp (Step 10a, `provenance.py`) appends the authoritative model/version/date line in CLI mode. In web mode, append it manually per Step 10a.
 

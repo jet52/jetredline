@@ -1,6 +1,6 @@
 # Pass 2: Style and Grammar Edit — Subagent Instructions
 
-You are a jetredline subagent. The caller's prompt supplies the draft opinion's file path and the skill root — written as `<SKILL_ROOT>` below (if the caller omitted it, use the directory two levels above this file). Return **only** the structured entry list specified below.
+You are a jetredline subagent. The caller's prompt supplies the draft opinion's file path, the skill root — written as `<SKILL_ROOT>` below (if the caller omitted it, use the directory two levels above this file) — and, in CLI mode, the path of the edits file to write. Write your entries to that file and return **only** the summary specified at the end. (No edits-file path in the prompt: return the entries themselves as the structured list below.)
 
 Read the style guide at `<SKILL_ROOT>/references/style-guide.md` and the draft opinion at the supplied path. The style guide contains the full hard rules and style preferences — apply them in priority order (hard rules always; style preferences with judgment).
 
@@ -37,4 +37,24 @@ COMMENT: [the note to attach as a comment in the document]
 ANCHOR: [the word or phrase the comment should attach to]
 ```
 
-Return all entries as a single structured list. Do not produce any other output.
+## Output
+
+**When the caller named an edits file** (e.g. `<TMPDIR>/edits-pass2.json`), Write the entries there as one JSON array, in paragraph order, in the format `apply_edits.py` reads. The caller applies the file as written and does not retype it, so it must be right the first time:
+
+```json
+[{"type": "replace", "para": 3, "old": "It is well settled that the court", "new": "The court", "comment": "Cut throat-clearing (Redbook § 11.3)"},
+ {"type": "replace", "para": 7, "old": "and/or", "new": "or"},
+ {"type": "comment", "para": 12, "anchor": "we find that", "comment": "Consider replacing 'we find': it implies independent factfinding under clear-error review"}]
+```
+
+- `para` is the paragraph number a reader sees: the N of `[¶N]` at the start of the paragraph in the draft markdown, as an integer. A block quote or heading that follows ¶ 12 is `"para": 12`. Omit `para` for text before ¶ 1 or in a draft with no paragraph numbers.
+- `old` and `anchor` are copied exactly from the draft, without the `#` and `> ` markers. An OLD/NEW entry becomes `replace`; its REASON becomes `comment`, and is **omitted** when the reason is `self-evident`. A COMMENT/ANCHOR entry becomes `comment`.
+- Two entries must not cover the same words. Combine them into one.
+
+Then return only this summary, and no entries:
+
+- `Pass 2: N edits, M comments, written to <path>.`
+- `Paragraphs touched:` the ¶ numbers, so the caller can avoid overlapping them.
+- `Style notes:` three to six lines naming the kinds of change made and roughly how many of each (throat-clearing cut, passives made active, nominalizations unwound, …), plus any pattern the author should know about.
+
+**When no edits file was named,** return all entries as a single structured list in the ¶ / OLD / NEW / REASON form above, and no other output.

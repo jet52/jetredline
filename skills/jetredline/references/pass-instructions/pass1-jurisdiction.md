@@ -27,6 +27,25 @@ approved. Keep every Bash call matchable:
 substring search misses it silently and reads as "the record does not say
 this" — the wrong conclusion, reached invisibly.
 
+**Search in batches.** When you have several things to look up, put them in
+one call instead of one call each. Write a JSON array of queries to a file in
+the TMPDIR (or pipe it on stdin with `--batch -`) and run
+`<SKILL_ROOT>/pdf_page_grep.py --batch <queries.json> [default files ...]`:
+
+```json
+[{"id": "c4",  "pattern": "motion to suppress", "files": ["/abs/R45 - Motion.pdf"]},
+ {"id": "c5",  "pattern": "(continu|reschedul)", "regex": true, "max_per_file": 3},
+ {"id": "c5b", "pattern": "waive", "word": true}]
+```
+
+Use the claim or row number as `id`. A query without `files` searches the
+files named on the command line. Each query prints a header and its hits;
+`no hits in N files` is printed for every query that found nothing, and an
+unreadable file is listed as not searched. Hits past 3,000 characters per
+query are cut off with a count: narrow the pattern rather than raising the
+cap. One batch per block of related lookups is the aim; a single follow-up
+search is still an ordinary call.
+
 ## ndlaw / CourtListener tools (optional, any prefix)
 
 If the caller says an ndlaw MCP server is connected (its tools may sit under `mcp__ndlaw__`, `mcp__claude_ai_ndlaw__`, or another prefix), prefer it to the web for ND rule text, statute text, and opinion pinpoints. **Load each tool's schema with `ToolSearch` (`select:<full tool name>`) before its first call**, and call with keyword arguments, exactly:

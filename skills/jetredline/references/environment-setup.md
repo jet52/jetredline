@@ -40,7 +40,7 @@ Hardening the script already encodes (do not re-learn it): uv-built venvs lack `
 - **Never `cd`.** `cd dir && cmd` makes the first token `cd`, so the rule written for `cmd` never matches. Pass absolute paths to the command instead, or use its own `-C` / `--directory` flag. This also removes the working-directory coupling that breaks when a later call runs from somewhere else.
 - **Never prefix a command with variable assignments.** `TMPDIR=… $PY script.py` and `SP="…"; …` both make the first token an assignment, which no rule can match. Write the value into the argument directly. (The one exception is the docx-plugin creation path, which genuinely needs `PYTHONPATH`; it is rare and documented as such below.)
 - **Invoke the venv python by the exact path `bootstrap_env.py` printed**, with no `$VENV_PYTHON` indirection at the shell level — substitute the literal string. The script deliberately prints the path spelling the caller invoked it by (the skill directory as given, not its symlink target) so that one allowlist entry covers every call.
-- **Prefer a shipped helper to an ad-hoc script.** Writing a one-off `.py` into the scratchpad and running it produces a unique, unmatchable command every time. `pdf_page_grep.py` covers the common "find this string and report its page" need; reach for it before writing your own.
+- **Prefer a shipped helper to an ad-hoc script.** Writing a one-off `.py` into the scratchpad and running it produces a unique, unmatchable command every time. `pdf_page_grep.py` (with `--batch` for many searches in one call) covers the common "find this string and report its page" need; reach for it before writing your own.
 - **Quote paths containing spaces**, and always write absolute paths in full — `~` and `$HOME` are not expanded during matching, so they classify as runtime-determined and prompt even when the equivalent absolute path is allowlisted.
 
 Portability: none of this depends on the platform. In Cowork the skill sits at a real path under `/mnt/.skills` and the scratchpad is under `/tmp`; the same "absolute paths, no `cd`, no assignment prefixes" discipline produces matchable commands there and in Claude Code alike.
@@ -98,6 +98,7 @@ fi
 | Readability metrics | `$SKILL_DIR/readability_metrics.py` |
 | PDF page grep | `$SKILL_DIR/pdf_page_grep.py` |
 | PDF text sidecars | `$SKILL_DIR/pdf_text_sidecars.py` |
+| Pass results assembly | `$SKILL_DIR/pass_results.py` (stdlib; `facts` / `via` / `render`) |
 | Concealed-text scan | `$SKILL_DIR/hidden_scan.py` (`hidden_docx.py`, `hidden_text.py`) |
 | Voice-file search | `$SKILL_DIR/voice_search.py` |
 | Text-layer quality | `$SKILL_DIR/textquality.py` |
