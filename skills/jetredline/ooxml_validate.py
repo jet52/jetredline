@@ -312,7 +312,10 @@ def check_xml_space(unpacked_dir):
                 text += child.data
         if not text:
             continue
-        if text != text.strip():
+        # XML whitespace only (space, tab, CR, LF).  A bare str.strip() also
+        # strips U+00A0, and a nonbreaking space at the edge of a run needs
+        # no xml:space: an XML parser never trims it.
+        if text != text.strip(" \t\r\n"):
             if not wt.getAttribute("xml:space"):
                 # Try to give useful context
                 preview = text[:30].replace("\n", "\\n")

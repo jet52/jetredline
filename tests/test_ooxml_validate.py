@@ -96,3 +96,29 @@ def test_issues_are_reported_from_inside_a_docx(tmp_path):
         assert json.loads(res.stdout)["status"] == "FAIL"
     else:
         pytest.skip("duplicate w:id is not one of the configured checks")
+
+
+def _unpacked_with_runs(tmp_path, runs: str) -> Path:
+    d = tmp_path / "u" / "word"
+    d.mkdir(parents=True)
+    (d / "document.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+        'wordprocessingml/2006/main"><w:body><w:p>' + runs +
+        '</w:p></w:body></w:document>', encoding="utf-8")
+    return tmp_path / "u"
+
+
+def test_a_nonbreaking_space_at_the_edge_of_a_run_needs_no_xml_space(tmp_path):
+    # U+00A0 is not XML whitespace; a parser never trims it.
+    u = _unpacked_with_runs(
+        tmp_path, "<w:r><w:t>\u00a0</w:t></w:r><w:r><w:t>¶\u00a0</w:t></w:r>")
+    assert V.check_xml_space(u) == []
+
+
+def test_an_ordinary_edge_space_still_needs_xml_space(tmp_path):
+    u = _unpacked_with_runs(
+        tmp_path, '<w:r><w:t>lost </w:t></w:r>'
+                  '<w:r><w:t xml:space="preserve">kept </w:t></w:r>')
+    issues = V.check_xml_space(u)
+    assert len(issues) == 1 and issues[0]["check"] == "xml_space"
