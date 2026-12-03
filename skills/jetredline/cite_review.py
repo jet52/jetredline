@@ -2879,8 +2879,11 @@ _JS = """\
     }
   }
 
-  function navigate(idx) {
+  function navigate(idx, enterAtEnd) {
     if (idx < 0 || idx >= DATA.length) return;
+    // Set by a composite fact so j/k walk its evidence cells before leaving.
+    window._stepWithin = null;
+    window._evCount = 0;
     // Save current notes
     const notesEl = document.getElementById('notes-input');
     if (notesEl) setCiteState(currentIdx, 'notes', notesEl.value);
@@ -3137,6 +3140,24 @@ _JS = """\
       var ev = d.evidence || null;
       var srcs = d.sources || [];
       var noteOpen = false;
+      // The evidence cells (and the completeness source) are the first
+      // nEv sources. j/k walk them in order and only then move to the
+      // next or previous entry, so stepping down the list visits every
+      // piece of evidence without a second set of keys.
+      var nEv = 0;
+      if (ev) {
+        ev.rows.forEach(function(r) { r.cells.forEach(function(c) {
+          if (c && c.src != null) nEv = Math.max(nEv, c.src + 1); }); });
+        if (ev.completeness && ev.completeness.src != null)
+          nEv = Math.max(nEv, ev.completeness.src + 1);
+        window._evCount = nEv;
+        window._stepWithin = function(delta) {
+          var next = curMode + delta;
+          if (curMode >= nEv || next < 0 || next >= nEv) return false;
+          setMode(next);
+          return true;
+        };
+      }
       var supportWord = {enumerated: 'enumerated', sampled: 'sampled',
                          absence: 'by absence'}[d.support] || '';
       function bannerHtml() {
@@ -3176,7 +3197,7 @@ _JS = """\
           (ev.unit ? ' (' + esc(ev.unit) + ')' : '') + ':</b> ' + n +
           (ev.expected ? ' of ' + ev.expected : '') +
           (absence ? ' searched' : ' enumerated') +
-          '. Click a cell, or press h / l, to open its page.' +
+          '. Press j / k to step through the cells, or click one.' +
           (ev.searched ? '<br>Searched: ' + esc(ev.searched) : '') + '</div>';
         var body = '<table class="ev-table"><tr><th>#</th><th>' +
           esc(ev.unit || 'Item') + '</th>' +
@@ -3360,7 +3381,9 @@ _JS = """\
     window._cycleSource = function(delta) {
       if (modes.length > 1) setMode(curMode + (delta || 1));
     };
-    setMode(0);
+    // Arriving from below (k) lands on the last evidence cell, so walking
+    // back up the list retraces the table in reverse.
+    setMode(enterAtEnd && window._evCount ? window._evCount - 1 : 0);
 
     // Buttons
     updateButtons(cs.status);
@@ -3414,8 +3437,14 @@ _JS = """\
       if (e.key === 'Escape') { e.target.blur(); return; }
       return;
     }
-    if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); navigate(currentIdx + 1); }
-    else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); navigate(currentIdx - 1); }
+    if (e.key === 'j' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!(window._stepWithin && window._stepWithin(1))) navigate(currentIdx + 1);
+    }
+    else if (e.key === 'k' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!(window._stepWithin && window._stepWithin(-1))) navigate(currentIdx - 1, true);
+    }
     else if (e.key === 'v') setStatus('verified', true);
     else if (e.key === 'f') setStatus('flagged', true);
     else if (e.key === 's') setStatus('skipped', true);
@@ -4357,8 +4386,8 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
 <div class="help-overlay">
   <div class="help-box">
     <h2>Keyboard Shortcuts</h2>
-    <div class="row"><span class="k">j / &darr;</span> Next citation</div>
-    <div class="row"><span class="k">k / &uarr;</span> Previous citation</div>
+    <div class="row"><span class="k">j / &darr;</span> Next citation (next evidence cell first, in a table)</div>
+    <div class="row"><span class="k">k / &uarr;</span> Previous citation (previous evidence cell first)</div>
     <div class="row"><span class="k">v</span> Toggle verified</div>
     <div class="row"><span class="k">f</span> Toggle flagged</div>
     <div class="row"><span class="k">s</span> Toggle skipped</div>

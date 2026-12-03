@@ -839,3 +839,12 @@ class TestBuildHtmlEvidence:
         f = [d for d in json.loads(m.group(1)) if d.get("kind") == "fact"][0]
         assert f["evidence"] is None and f["support"] is None
         assert f["sources"][0]["label"] == "R243, p. 6"
+
+
+def test_j_and_k_walk_evidence_cells_before_leaving(tmp_path):
+    """The key handler defers to the composite fact's stepper, and arriving
+    from below enters the table at its last cell."""
+    html_str = TestBuildHtmlEvidence()._page(tmp_path)
+    assert "window._stepWithin(1))) navigate(currentIdx + 1)" in html_str
+    assert "window._stepWithin(-1))) navigate(currentIdx - 1, true)" in html_str
+    assert "enterAtEnd && window._evCount" in html_str
