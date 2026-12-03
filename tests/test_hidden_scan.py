@@ -336,7 +336,15 @@ def test_summary_carries_no_concealed_text_and_the_report_does(tmp_path):
         assert secret not in summary_text
     assert "CONCEALED    Apt-Br.pdf: 2 passage(s)" in proc.stdout
     assert "CONCEALED    draft.docx: 1 passage(s)" in proc.stdout
-    assert "clean        R1 - Order.pdf" in proc.stdout
+    # A clean file is counted, not listed: the summary is read by the model,
+    # and a record of several hundred clean items would bury the few that
+    # matter. The report for people still names every file.
+    assert "clean        1 file(s) scanned with nothing found" in proc.stdout
+    assert "R1 - Order.pdf" not in proc.stdout
+    listed = json.loads(summary_text)
+    assert listed["files_clean"] == 1
+    assert not any("R1 - Order" in f["file"] for f in listed["files"])
+    assert "R1 - Order.pdf" in (out / S.REPORT_NAME).read_text()
     summary = json.loads(summary_text)
     assert (summary["files_examined"], summary["files_with_findings"],
             summary["findings_concealed"], summary["files_not_scanned"]) == (3, 2, 3, 0)

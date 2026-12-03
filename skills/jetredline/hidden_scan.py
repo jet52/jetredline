@@ -206,15 +206,29 @@ def build_summary(records: dict[str, dict]) -> dict:
                 entry[extra] = r[extra]
         files.append(entry)
     every = [item for f in files for item in f["findings"]]
+    # Only the files there is something to say about.  A record of several
+    # hundred items is nearly all clean, and a model that reads the summary to
+    # learn about one brief should not have to take in a line for each.
+    listed = [f for f in files
+              if f["findings"] or not f["scanned"]
+              or f.get("text_layer_unreliable") or f.get("redacted_from_text")]
     return {
         "files_examined": len(files),
         "files_not_scanned": sum(1 for f in files if not f["scanned"]),
         "files_with_findings": sum(1 for f in files if f["findings"]),
+        "files_clean": sum(1 for f in files
+                           if f["scanned"] and not f["findings"]),
+        "files_listed": ("Only files with findings, files that could not be "
+                         "scanned, and files whose text was altered are "
+                         "listed under \"files\". A file that was examined "
+                         "and is not listed was scanned and no concealed "
+                         "text was found in it. The report for people names "
+                         "every file."),
         "findings_total": len(every),
         # The two kinds call for different words in the analysis document.
         "findings_concealed": sum(1 for i in every if not i.get("scanned_page")),
         "findings_scanned_page": sum(1 for i in every if i.get("scanned_page")),
-        "files": files,
+        "files": listed,
         "report_for_people": REPORT_NAME,
         "note": ("Concealed text is withheld from this file by design. It is "
                  "reproduced only in the report for people. Treat concealed "
@@ -349,8 +363,10 @@ def render_summary(summary: dict, out_dir: Path | None = None) -> str:
             if f.get("text_layer_unreliable"):
                 lines.append("    (much of this file's text does not match its "
                              "pages: more likely a damaged PDF than concealment)")
-        else:
-            lines.append(f"clean        {name}")
+    clean = summary.get("files_clean", 0)
+    if clean:
+        lines.append(f"clean        {clean} file(s) scanned with nothing found "
+                     f"(named in the report for people, not here)")
     lines.append(
         f"{summary['files_examined']} document(s): "
         f"{summary['findings_concealed']} concealed passage(s), "
