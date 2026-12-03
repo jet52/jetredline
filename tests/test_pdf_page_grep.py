@@ -306,3 +306,40 @@ def test_page_markers_keep_a_leading_notice_and_a_skipped_page():
 def test_form_feeds_win_and_plain_text_is_one_page():
     assert pdf_page_grep.split_pages("a\fb [[page 9]]") == ["a", "b [[page 9]]"]
     assert pdf_page_grep.split_pages("no markers here") == ["no markers here"]
+
+
+# --- directories and OCR copies as FILE arguments -----------------------------
+
+def test_a_directory_stands_for_its_pdfs_and_ocr_copies_are_skipped(tmp_path):
+    rec = tmp_path / "rec ord"
+    rec.mkdir()
+    for name in ("R1 - Order.pdf", "R1 - Order.ocr.pdf", "R2 - Brief.pdf",
+                 "notes.txt", "R3 - Lone.ocr.pdf"):
+        (rec / name).write_bytes(b"")
+    got = [Path(p).name for p in pdf_page_grep.expand_files([str(rec)])]
+    # R1's OCR copy is dropped (R1.pdf is there); R3's stays (it is alone).
+    assert got == ["R1 - Order.pdf", "R2 - Brief.pdf", "R3 - Lone.ocr.pdf"]
+    # A file named outright passes through; a repeat is searched once.
+    brief = str(tmp_path / "Apt-Br.pdf")
+    assert pdf_page_grep.expand_files([brief, str(rec), brief])[0] == brief
+    assert len(pdf_page_grep.expand_files([brief, str(rec), brief])) == 4
+
+
+def test_batch_and_single_search_take_a_directory(tmp_path):
+    rec = tmp_path / "rec ord"
+    rec.mkdir()
+    (rec / "R1 - Order.pdf").write_bytes(b"%PDF-1.4")
+    (rec / "R1 - Order.txt").write_text("first\fthe stipulation was filed")
+    q = tmp_path / "q.json"
+    q.write_text(json.dumps([{"id": "a", "pattern": "stipulation"},
+                             {"id": "b", "pattern": "zzz", "files": [str(rec)]}]))
+    script = Path(pdf_page_grep.__file__)
+    proc = subprocess.run([sys.executable, str(script), "--batch", str(q), str(rec)],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert '== a: "stipulation" -- 1 hit in 1 of 1 files' in proc.stdout
+    assert "R1 - Order.pdf:2:" in proc.stdout
+    assert '== b: "zzz" -- no hits in 1 files' in proc.stdout
+    proc = subprocess.run([sys.executable, str(script), "stipulation", str(rec)],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0 and "R1 - Order.pdf:2:" in proc.stdout

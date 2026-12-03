@@ -29,8 +29,18 @@ this" — the wrong conclusion, reached invisibly.
 
 **Search in batches.** When you have several things to look up, put them in
 one call instead of one call each. Write a JSON array of queries to a file in
-the TMPDIR (or pipe it on stdin with `--batch -`) and run
-`<SKILL_ROOT>/pdf_page_grep.py --batch <queries.json> [default files ...]`:
+the TMPDIR (or pipe it on stdin with `--batch -`) and run it with the
+python interpreter the caller gave you (`python3` if none), never as a bare
+script:
+
+```bash
+<VENV_PYTHON> "<SKILL_ROOT>/pdf_page_grep.py" --batch "<TMPDIR>/q.json" "<record-dir>" "<brief>.pdf"
+```
+
+A file argument may be a **directory**: it stands for every PDF in it, and
+`.ocr.pdf` copies are skipped on their own. Name the directory rather than
+building a file list in the shell; a `$(ls …)` or an unquoted glob splits
+every filename that has a space in it. The batch file:
 
 ```json
 [{"id": "c4",  "pattern": "motion to suppress", "files": ["/abs/R45 - Motion.pdf"]},
@@ -39,7 +49,7 @@ the TMPDIR (or pipe it on stdin with `--batch -`) and run
 ```
 
 Use the claim or row number as `id`. A query without `files` searches the
-files named on the command line. Each query prints a header and its hits;
+files named on the command line; a query's `files` may name directories too. Each query prints a header and its hits;
 `no hits in N files` is printed for every query that found nothing, and an
 unreadable file is listed as not searched. Hits past 3,000 characters per
 query are cut off with a count: narrow the pattern rather than raising the

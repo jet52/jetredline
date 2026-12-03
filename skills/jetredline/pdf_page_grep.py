@@ -18,6 +18,11 @@ Usage:
     pdf_page_grep.py --context 60 "summary judgment" order.pdf
     pdf_page_grep.py --json stipulation *.pdf           # machine-readable
     pdf_page_grep.py --batch queries.json [FILE ...]    # many searches, one call
+    pdf_page_grep.py stipulation /case/record-dir       # every PDF in a directory
+
+FILE may be a directory: it stands for the PDFs directly inside it.  An OCR
+copy (X.ocr.pdf) is skipped when X.pdf is searched too.  Run this script with
+a python interpreter; it is not installed as an executable.
 
 Output (default), one line per hit:
     order.pdf:3: ...the parties filed a written stipulation...
@@ -221,6 +226,34 @@ def search(pages, matcher, context, max_per_file, raw):
     return hits, False
 
 
+def expand_files(names) -> list:
+    """The files to search, from FILE arguments or a query's "files".
+
+    A directory stands for the PDFs directly inside it, so a caller need not
+    build a file list in the shell (where names with spaces come apart).  An
+    OCR copy, `X.ocr.pdf`, is left out when `X.pdf` is also being searched:
+    X's text already comes from the OCR copy, and searching both reports
+    every hit twice.
+    """
+    out = []
+    for name in names:
+        path = Path(str(name))
+        if path.is_dir():
+            out.extend(str(p) for p in sorted(path.glob("*.pdf")))
+        else:
+            out.append(str(name))
+    have = set(out)
+    kept, seen = [], set()
+    for name in out:
+        if name in seen:
+            continue
+        seen.add(name)
+        if name.endswith(".ocr.pdf") and name[:-len(".ocr.pdf")] + ".pdf" in have:
+            continue
+        kept.append(name)
+    return kept
+
+
 def run_batch(args, default_files) -> int:
     """Run every query in the batch file; print grouped results."""
     try:
@@ -261,6 +294,7 @@ def run_batch(args, default_files) -> int:
         files = q.get("files") or default_files
         if isinstance(files, str):
             files = [files]
+        files = expand_files(files)
         if not files:
             print(f"== {qid}: {json.dumps(pattern, ensure_ascii=False)} -- "
                   f"no files named in the query or on the command line")
@@ -369,7 +403,11 @@ def main() -> int:
                             args.case_sensitive)
     results, unreadable = [], []
 
-    for name in args.files:
+    files = expand_files(args.files)
+    if not files:
+        print("pdf_page_grep: no PDFs in the directory given", file=sys.stderr)
+        return 2
+    for name in files:
         path = Path(name)
         pages = pages_of(path)
         if pages is None:
