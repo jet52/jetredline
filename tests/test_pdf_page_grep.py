@@ -189,3 +189,120 @@ def test_snippet_is_one_line(doc):
 def test_snippet_marks_truncation(doc):
     _, out, _ = run("--context", "5", "judgment", doc)
     assert "..." in out
+
+
+# --- batch mode: every search for a block of claims in one call -------------
+
+import json
+
+
+def _batch(tmp_path, queries):
+    path = tmp_path / "queries.json"
+    path.write_text(json.dumps(queries), encoding="utf-8")
+    return path
+
+
+def test_batch_runs_each_query_and_reports_misses_explicitly(tmp_path, doc):
+    batch = _batch(tmp_path, [
+        {"id": "c1", "pattern": "summary judgment"},
+        {"id": "c2", "pattern": "stipulat(ion|ed)", "regex": True},
+        {"id": "c3", "pattern": "motion to suppress"},
+    ])
+    status, out, _ = run("--batch", batch, doc)
+    assert status == 0
+    assert '== c1: "summary judgment" -- 1 hit in 1 of 1 files' in out
+    assert "order.txt:1:" in out and "order.txt:2:" in out
+    # A miss is a finding and must be visible, not an absence of output.
+    assert '== c3: "motion to suppress" -- no hits in 1 files' in out
+
+
+def test_batch_query_files_override_the_command_line(tmp_path, doc):
+    other = tmp_path / "brief.txt"
+    other.write_text("Summary judgment was improper.\n", encoding="utf-8")
+    batch = _batch(tmp_path, [
+        {"id": "a", "pattern": "summary judgment", "files": [str(other)]},
+        {"id": "b", "pattern": "summary judgment"},
+    ])
+    status, out, _ = run("--batch", batch, doc)
+    a, b = out.split("== b:")
+    assert "brief.txt:1:" in a and "order.txt" not in a
+    assert "order.txt:1:" in b
+
+
+def test_batch_all_misses_is_status_1(tmp_path, doc):
+    batch = _batch(tmp_path, [{"pattern": "nowhere"}, "also nowhere"])
+    status, out, _ = run("--batch", batch, doc)
+    assert status == 1
+    assert out.count("no hits in 1 files") == 2
+
+
+def test_batch_unreadable_file_is_status_2_and_named(tmp_path, doc):
+    batch = _batch(tmp_path, [
+        {"id": "c1", "pattern": "summary judgment",
+         "files": [str(doc), str(tmp_path / "missing.txt")]}])
+    status, out, err = run("--batch", batch)
+    assert status == 2
+    assert "order.txt:1:" in out
+    assert "UNREADABLE" in out and "missing.txt" in out
+    assert "missing.txt" in err
+
+
+def test_batch_bad_pattern_does_not_sink_the_other_queries(tmp_path, doc):
+    batch = _batch(tmp_path, [
+        {"id": "bad", "pattern": "(unclosed", "regex": True},
+        {"id": "ok", "pattern": "stipulation"},
+    ])
+    status, out, _ = run("--batch", batch, doc)
+    assert status == 2
+    assert "== bad:" in out and "bad pattern" in out
+    assert "order.txt:2:" in out
+
+
+def test_batch_caps_output_per_query_and_says_so(tmp_path):
+    big = tmp_path / "transcript.txt"
+    big.write_text("\f".join(f"Page {n}: the witness said yes again."
+                             for n in range(1, 61)), encoding="utf-8")
+    batch = _batch(tmp_path, [{"id": "c1", "pattern": "witness",
+                               "max_per_file": 100}])
+    status, out, _ = run("--batch", batch, "--max-chars", "300", big)
+    assert status == 0
+    assert "60 hits" in out
+    assert "more hits not shown" in out
+    assert out.count("transcript.txt:") < 15
+
+
+def test_batch_from_stdin(tmp_path, doc):
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--batch", "-", str(doc)],
+        input=json.dumps([{"pattern": "continuance"}]),
+        capture_output=True, text=True)
+    assert proc.returncode == 0
+    assert "order.txt:2:" in proc.stdout
+
+
+def test_single_pattern_mode_still_requires_a_file(doc):
+    status, _, err = run("summary judgment")
+    assert status == 2
+
+
+# --- page markers in a text file another tool wrote --------------------------
+
+def test_page_marker_lines_give_real_page_numbers():
+    text = ("[[page 1]]\nfirst page\n[[page 2]]\nsecond page\nPage 2\n"
+            "[[page 3]]\nthird page\n")
+    pages = pdf_page_grep.split_pages(text)
+    assert len(pages) == 3
+    assert "second page" in pages[1] and "third page" in pages[2]
+    assert "[[page" not in "".join(pages)
+
+
+def test_page_markers_keep_a_leading_notice_and_a_skipped_page():
+    text = "[jetredline: text withheld]\n[[page 1]]\na\n[[page 3]]\nc\n"
+    pages = pdf_page_grep.split_pages(text)
+    assert pages[0].startswith("[jetredline:") and pages[1] == ""
+    assert pages[2].strip() == "c"
+
+
+def test_form_feeds_win_and_plain_text_is_one_page():
+    assert pdf_page_grep.split_pages("a\fb [[page 9]]") == ["a", "b [[page 9]]"]
+    assert pdf_page_grep.split_pages("no markers here") == ["no markers here"]

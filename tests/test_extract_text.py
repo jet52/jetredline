@@ -415,3 +415,43 @@ def test_no_styles_part_marks_nothing(tmp_path):
     text, summary = extract(docx)
     assert text == "Plain one.\n\nPlain two.\n"
     assert summary["headings"] == 0 and summary["block_quotes"] == 0
+
+
+# ---------------------------------------------------------------------------
+# paragraph_numbers: the map apply_edits.py uses to resolve an edit's "para"
+# ---------------------------------------------------------------------------
+
+def test_paragraph_numbers_follow_synthesized_numbering(tmp_path):
+    import defusedxml.minidom
+    from extract_text import paragraph_numbers
+    body = (
+        _styled_p("State v. Doe", "Caption")
+        + _styled_p("Introduction.", "MainBody")
+        + _styled_p("", "Heading1")
+        + _styled_p("Facts.", "MainBody")
+        + _styled_p("A quoted passage.", "BlockQuote")
+        + _styled_p("", "Heading2")
+        + _styled_p("Analysis.", "MainBody")
+    )
+    path = _template_docx(tmp_path, body)
+    with zipfile.ZipFile(path) as zf:
+        dom = defusedxml.minidom.parseString(zf.read("word/document.xml"))
+        numbers = paragraph_numbers(dom, zf.read("word/numbering.xml"),
+                                    zf.read("word/styles.xml"))
+    # Caption, headings and the block quote have no number of their own; a
+    # heading numeral ("I", "A") is never mistaken for a paragraph number.
+    assert [n for _p, n in numbers] == [None, 1, None, 2, None, None, 3]
+    # The same numbers extract() prints.
+    text, _summary = extract(path)
+    assert [ln[:5] for ln in text.split("\n\n") if ln.startswith("[¶")] == [
+        "[¶1] ", "[¶2] ", "[¶3] "]
+
+
+def test_paragraph_numbers_read_literal_markers(tmp_path):
+    import defusedxml.minidom
+    from extract_text import paragraph_numbers
+    body = _p("Caption") + _p("[¶1] One.") + _p("[¶ 2] Two.") + _p("¶3 Three.")
+    path = make_docx(tmp_path, body)
+    with zipfile.ZipFile(path) as zf:
+        dom = defusedxml.minidom.parseString(zf.read("word/document.xml"))
+    assert [n for _p, n in paragraph_numbers(dom)] == [None, 1, 2, 3]

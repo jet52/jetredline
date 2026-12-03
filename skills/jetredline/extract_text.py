@@ -552,6 +552,63 @@ def _extract_footnotes(xml_bytes: bytes, styles_bytes: bytes | None = None,
     return notes
 
 
+def _list_markers(paras, numbering, styles, synthesize: bool) -> list:
+    """The automatic list marker of each paragraph, or None.
+
+    Counters advance in document order, so this must see every body
+    paragraph exactly once.  Nothing is synthesized when the draft carries
+    its own literal ¶ markers.
+    """
+    markers = []
+    for p in paras:
+        marker = None
+        if synthesize:
+            num_pr = _para_num_pr(p, styles)
+            if num_pr:
+                marker = numbering.marker(*num_pr)
+        markers.append(marker)
+    return markers
+
+
+# A literal marker at the start of a paragraph: "[¶ 12]", "¶12".
+_LITERAL_PARA_NUMBER_RE = re.compile(r"^\[?¶\s*(\d+)")
+# A synthesized marker that is a bare number: "[¶12]", "12.", "12)".  "I.",
+# "A." and "(a)" are outline markers, not paragraph numbers.
+_MARKER_NUMBER_RE = re.compile(r"^\[?¶?\s*(\d+)\s*[\].)]?$")
+
+
+def paragraph_numbers(dom, numbering_bytes: bytes | None = None,
+                      styles_bytes: bytes | None = None) -> list:
+    """``[(w:p, number | None)]`` for every body paragraph of ``dom``.
+
+    ``number`` is the paragraph number the extracted markdown shows at the
+    start of that paragraph: a literal ¶ marker in the text, or the one
+    reconstructed from Word's automatic numbering.  Headings, block quotes,
+    caption lines and anything else without a number of its own get None.
+    apply_edits.py uses this so an edit's "para" means the ¶ a reader sees,
+    using the same numbering rules as extract().
+    """
+    paras = _body_paragraphs(dom)
+    texts = [_para_text(p, []) for p in paras]
+    literal = sum(1 for t in texts
+                  if _LITERAL_PARA_MARKER_RE.match(t.lstrip()))
+    styles = _parse_styles(styles_bytes)
+    markers = _list_markers(paras, _Numbering(numbering_bytes), styles,
+                            literal < 3)
+    out = []
+    for p, text, marker in zip(paras, texts, markers):
+        number = None
+        m = _LITERAL_PARA_NUMBER_RE.match(text.lstrip())
+        if m:
+            number = int(m.group(1))
+        elif marker and _para_structure(p, styles)[0] != "heading":
+            m = _MARKER_NUMBER_RE.match(marker.strip())
+            if m:
+                number = int(m.group(1))
+        out.append((p, number))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -611,19 +668,17 @@ def extract(docx_path: Path) -> tuple[str, dict]:
     indented = sum(1 for kind, _lvl in kinds if kind == "indent")
     indent_is_quote = indented * 2 < with_text
 
+    markers = _list_markers([p for p, _text in extracted], numbering, styles,
+                            synthesize)
+
     lines = []
     synthesized = 0
     headings = 0
     block_quotes = 0
-    for (p, text), (kind, level) in zip(extracted, kinds):
-        marker = None
-        if synthesize:
-            num_pr = _para_num_pr(p, styles)
-            if num_pr:
-                marker = numbering.marker(*num_pr)
-                # A numbered heading ("I.", "A.") is not a paragraph number.
-                if marker and kind != "heading":
-                    synthesized += 1
+    for (p, text), (kind, level), marker in zip(extracted, kinds, markers):
+        # A numbered heading ("I.", "A.") is not a paragraph number.
+        if marker and kind != "heading":
+            synthesized += 1
         if marker:
             text = f"{marker} {text.lstrip()}"
         if not text.strip():

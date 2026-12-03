@@ -356,3 +356,133 @@ def test_hyperlink_edit_survives_libreoffice(tmp_path):
             if annot.get("/Subtype") == "/Link":
                 uris.append((annot.get("/A") or {}).get("/URI"))
     assert uris == [url]
+
+
+# ---------------------------------------------------------------------------
+# "para" is the ¶ number a reader sees, not a count of Word paragraphs
+# ---------------------------------------------------------------------------
+
+_NUMBERED_BODY = (
+    _para("State v. Doe")
+    + _para("Tufte, Justice.")
+    + _para("[¶1] Doe appeals. See id. We affirm.")
+    + _para("A block quote under the first paragraph, citing Roe, ¶ 6.")
+    + _para("[¶2] The court found facts. See id. Roe, ¶ 6.")
+    + _para("[¶3] Doe argues the court erred. Roe, ¶ 6.")
+)
+
+
+def _changed_paragraphs(output):
+    """Text of each paragraph that carries a tracked deletion."""
+    with zipfile.ZipFile(output) as zf:
+        xml = zf.read("word/document.xml").decode("utf-8")
+    out = []
+    for p in re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S):
+        if "<w:del " in p:
+            out.append("".join(re.findall(
+                r"<w:(?:t|delText)[^>]*>([^<]*)</w:(?:t|delText)>", p)))
+    return out
+
+
+def test_para_is_the_paragraph_number_not_the_word_index(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    # "See id." is in ¶1 and ¶2.  ¶2 is the fifth Word paragraph.
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "para": 2, "old": "See id.", "new": "Id."}])
+    assert proc.returncode == 0, proc.stdout
+    changed = _changed_paragraphs(output)
+    assert len(changed) == 1 and changed[0].startswith("[¶2]")
+    assert "message" not in summary["edit_results"][0]
+
+
+def test_para_covers_the_block_quote_that_follows_it(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    # "Roe, ¶ 6." is in the block quote under ¶1 and in ¶2 and ¶3.
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "para": 1, "old": "¶ 6.", "new": "¶ 7."}])
+    assert proc.returncode == 0, proc.stdout
+    changed = _changed_paragraphs(output)
+    assert len(changed) == 1 and changed[0].startswith("A block quote")
+
+
+def test_wrong_para_with_one_match_elsewhere_is_applied_and_reported(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "para": 1, "old": "argues the court erred",
+         "new": "argues error"}])
+    assert proc.returncode == 0, proc.stdout
+    result = summary["edit_results"][0]
+    assert result["status"] == "ok"
+    assert "not in ¶ 1" in result["message"]
+    assert result["para_found"] == 3
+
+
+def test_wrong_para_with_several_matches_fails_instead_of_guessing(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    # ¶ 9 does not exist; the span is in three paragraphs.
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "para": 9, "old": "¶ 6.", "new": "¶ 7."}])
+    assert proc.returncode == 1
+    result = summary["edit_results"][0]
+    assert result["status"] == "error"
+    assert "3 paragraphs" in result["message"]
+    assert _changed_paragraphs(output) == []
+
+
+def test_no_para_and_several_matches_fails(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "old": "See id.", "new": "Id."}])
+    assert proc.returncode == 1
+    assert _changed_paragraphs(output) == []
+
+
+def test_unnumbered_text_needs_no_para(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "old": "Tufte, Justice.", "new": "TUFTE, Justice."}])
+    assert proc.returncode == 0, proc.stdout
+    assert len(_changed_paragraphs(output)) == 1
+
+
+def test_draft_without_paragraph_numbers_keeps_word_index(tmp_path):
+    docx = make_docx(tmp_path, _para("One. Same words.") + _para("Two. Same words."))
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "replace", "para": 2, "old": "Same words.", "new": "Other."}])
+    assert proc.returncode == 0, proc.stdout
+    changed = _changed_paragraphs(output)
+    assert len(changed) == 1 and changed[0].startswith("Two.")
+
+
+def test_comment_anchor_follows_the_same_rule(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    proc, summary, output = run_apply_edits(tmp_path, docx, [
+        {"type": "comment", "para": 3, "anchor": "Roe", "comment": "Check."}])
+    assert proc.returncode == 0, proc.stdout
+    with zipfile.ZipFile(output) as zf:
+        xml = zf.read("word/document.xml").decode("utf-8")
+    paras = re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S)
+    marked = [p for p in paras if "commentRangeStart" in p]
+    assert len(marked) == 1 and "[¶3]" in marked[0]
+
+
+def test_several_edits_files_apply_as_one_run(tmp_path):
+    docx = make_docx(tmp_path, _NUMBERED_BODY)
+    first = tmp_path / "edits-pass2.json"
+    second = tmp_path / "edits-main.json"
+    first.write_text(json.dumps([
+        {"type": "replace", "para": 1, "old": "We affirm.", "new": "Affirmed."}]))
+    second.write_text(json.dumps([
+        {"type": "replace", "para": 3, "old": "the court erred", "new": "error"},
+        {"type": "comment", "para": 2, "anchor": "found facts", "comment": "Which?"}]))
+    output = tmp_path / "output.docx"
+    proc = subprocess.run(
+        [sys.executable, str(APPLY_EDITS), "--input", str(docx),
+         "--edits", str(first), str(second), "--output", str(output)],
+        capture_output=True, text=True)
+    summary = json.loads(proc.stdout)
+    assert proc.returncode == 0, proc.stdout
+    assert summary["edits_total"] == 3 and summary["edits_applied"] == 3
+    assert [(r["source"], r["source_index"]) for r in summary["edit_results"]] == [
+        ("edits-pass2.json", 0), ("edits-main.json", 0), ("edits-main.json", 1)]
+    assert len(_changed_paragraphs(output)) == 2

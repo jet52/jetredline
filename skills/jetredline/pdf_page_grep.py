@@ -17,11 +17,35 @@ Usage:
     pdf_page_grep.py -w continuance order.pdf brief.pdf # whole word
     pdf_page_grep.py --context 60 "summary judgment" order.pdf
     pdf_page_grep.py --json stipulation *.pdf           # machine-readable
+    pdf_page_grep.py --batch queries.json [FILE ...]    # many searches, one call
 
 Output (default), one line per hit:
     order.pdf:3: ...the parties filed a written stipulation...
 
-Exit status: 0 if at least one hit, 1 if none, 2 on a usage or read error.
+Batch mode runs every search a block of claims needs in ONE call, so a pass
+spends one turn where it used to spend a dozen.  The batch file (or "-" for
+stdin) is a JSON array of queries:
+
+    [{"id": "c4",  "pattern": "motion to suppress", "files": ["R45 - Motion.pdf"]},
+     {"id": "c5",  "pattern": "(continu|reschedul)", "regex": true,
+      "context": 200, "max_per_file": 3},
+     {"id": "c5b", "pattern": "waive", "word": true}]
+
+"pattern" is required.  "files" defaults to the FILE arguments on the command
+line; "regex", "word", "case_sensitive", "context" and "max_per_file" default
+to the command-line options.  Each query prints a header line and its hits:
+
+    == c4: "motion to suppress" -- 2 hits in 1 of 1 files
+    R45 - Motion.pdf:1: ...files this motion to suppress the...
+    == c5b: "waive" -- no hits in 6 files
+
+A query's hits are cut off at --max-chars (default 3000) with a line saying
+how many were left out, so one loose pattern cannot flood the output.  "no
+hits" is printed for every query that found nothing: it is a finding, and it
+must be visible.
+
+Exit status: 0 if at least one hit, 1 if none, 2 on a usage or read error
+(in batch mode: 0 if any query hit, 2 if any file or pattern was unusable).
 
 An unreadable file is status 2 even when other files produced hits, because
 "1" means "searched everything, found nothing" — the finding a fact-checking
@@ -96,6 +120,35 @@ def _without_concealed(pdf: Path, text):
     return cleaned
 
 
+# A text file written by another tool (record-fetch) marks pages with a line
+# "[[page N]]" instead of a form feed.
+_PAGE_MARK_RE = re.compile(r"^\[\[page (\d+)\]\][ \t]*\n?", re.M)
+
+
+def split_pages(text: str) -> list:
+    """Page texts, 1-indexed by position.
+
+    Pages are separated by form feeds (pdftotext, pdf_text_sidecars.py) or,
+    in a file with none, introduced by "[[page N]]" lines.  Without either
+    the whole text is page 1, which is all that can honestly be said.
+    """
+    if "\f" in text:
+        return text.split("\f")
+    marks = list(_PAGE_MARK_RE.finditer(text))
+    if not marks:
+        return [text]
+    by_number = {}
+    for i, mark in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        number = int(mark.group(1))
+        by_number[number] = by_number.get(number, "") + text[mark.end():end]
+    pages = [by_number.get(n, "") for n in range(1, max(by_number) + 1)]
+    lead = text[:marks[0].start()]
+    if lead.strip():          # e.g. the "text withheld" notice
+        pages[0] = lead + pages[0]
+    return pages
+
+
 def pages_of(pdf: Path):
     """List of page texts (1-indexed by position), or None if unreadable.
 
@@ -114,17 +167,22 @@ def pages_of(pdf: Path):
             return None
     if text is None:
         return None
-    return text.split("\f")
+    return split_pages(text)
 
 
-def build_matcher(pattern, regex, word, case_sensitive):
+def compile_matcher(pattern, regex, word, case_sensitive):
+    """Compiled matcher; raises re.error on a bad pattern."""
     flags = 0 if case_sensitive else re.IGNORECASE
     if not regex:
         pattern = re.escape(pattern)
     if word:
         pattern = rf"\b(?:{pattern})\b"
+    return re.compile(pattern, flags)
+
+
+def build_matcher(pattern, regex, word, case_sensitive):
     try:
-        return re.compile(pattern, flags)
+        return compile_matcher(pattern, regex, word, case_sensitive)
     except re.error as exc:
         print(f"pdf_page_grep: bad pattern: {exc}", file=sys.stderr)
         raise SystemExit(2)
@@ -151,11 +209,139 @@ def snippet(page_text, match, context):
     return ("..." if start else "") + text + ("..." if end < len(page_text) else "")
 
 
+def search(pages, matcher, context, max_per_file, raw):
+    """Hits in one file's pages: ([(page, snippet)], cut_off)."""
+    hits = []
+    for number, raw_page in enumerate(pages, 1):
+        page_text = raw_page if raw else normalize(raw_page)
+        for match in matcher.finditer(page_text):
+            if len(hits) >= max_per_file:
+                return hits, True
+            hits.append((number, snippet(page_text, match, context)))
+    return hits, False
+
+
+def run_batch(args, default_files) -> int:
+    """Run every query in the batch file; print grouped results."""
+    try:
+        source = (sys.stdin.read() if args.batch == "-"
+                  else Path(args.batch).read_text(encoding="utf-8"))
+        queries = json.loads(source)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"pdf_page_grep: cannot read batch {args.batch}: {exc}",
+              file=sys.stderr)
+        return 2
+    if not isinstance(queries, list) or not queries:
+        print("pdf_page_grep: batch must be a non-empty JSON array",
+              file=sys.stderr)
+        return 2
+
+    cache = {}        # path -> pages, or None when unreadable
+    unreadable = []
+    any_hit = False
+    bad = False
+    records = []
+
+    def pages_cached(path):
+        if path not in cache:
+            cache[path] = pages_of(Path(path))
+            if cache[path] is None:
+                unreadable.append(path)
+        return cache[path]
+
+    for n, q in enumerate(queries, 1):
+        if isinstance(q, str):
+            q = {"pattern": q}
+        if not isinstance(q, dict) or not q.get("pattern"):
+            print(f"== q{n}: not a query (needs a \"pattern\")")
+            bad = True
+            continue
+        qid = str(q.get("id") or f"q{n}")
+        pattern = q["pattern"]
+        files = q.get("files") or default_files
+        if isinstance(files, str):
+            files = [files]
+        if not files:
+            print(f"== {qid}: {json.dumps(pattern, ensure_ascii=False)} -- "
+                  f"no files named in the query or on the command line")
+            bad = True
+            continue
+        try:
+            matcher = compile_matcher(
+                pattern, q.get("regex", args.regex), q.get("word", args.word),
+                q.get("case_sensitive", args.case_sensitive))
+        except re.error as exc:
+            print(f"== {qid}: {json.dumps(pattern, ensure_ascii=False)} -- "
+                  f"bad pattern: {exc}")
+            bad = True
+            continue
+        context = int(q.get("context", args.context))
+        max_per_file = int(q.get("max_per_file", args.max_per_file))
+
+        lines, hit_files, searched, more = [], 0, 0, False
+        for name in files:
+            pages = pages_cached(str(name))
+            if pages is None:
+                continue
+            searched += 1
+            hits, cut = search(pages, matcher, context, max_per_file, args.raw)
+            more = more or cut
+            if hits:
+                hit_files += 1
+            for page, text in hits:
+                lines.append((Path(name).name, str(name), page, text))
+
+        shown, used = [], 0
+        for record in lines:
+            line = f"{record[0]}:{record[2]}: {record[3]}"
+            if shown and used + len(line) > args.max_chars:
+                break
+            shown.append(line)
+            used += len(line)
+        label = json.dumps(pattern, ensure_ascii=False)
+        if lines:
+            any_hit = True
+            print(f"== {qid}: {label} -- {len(lines)} hit"
+                  f"{'s' if len(lines) != 1 else ''} in {hit_files} of "
+                  f"{searched} files")
+            for line in shown:
+                print(line)
+            if len(shown) < len(lines):
+                print(f"   ... {len(lines) - len(shown)} more hits not shown "
+                      f"(narrow the pattern or name fewer files)")
+            if more:
+                print(f"   ... stopped at {max_per_file} hits in at least one "
+                      f"file (raise max_per_file to see the rest)")
+        else:
+            print(f"== {qid}: {label} -- no hits in {searched} files")
+        records.append({"id": qid, "pattern": pattern, "files_searched": searched,
+                        "hits": [{"file": f, "path": path, "page": pg, "text": t}
+                                 for f, path, pg, t in lines]})
+
+    if args.json:
+        print(json.dumps({"queries": records, "unreadable": unreadable},
+                         indent=1))
+    for path in unreadable:
+        print(f"pdf_page_grep: could not extract text: {path}", file=sys.stderr)
+        print(f"== UNREADABLE: {path} -- not searched; \"no hits\" above does "
+              f"not cover it")
+    if unreadable or bad:
+        return 2
+    return 0 if any_hit else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Find a string in PDFs and report page numbers.")
-    ap.add_argument("pattern")
-    ap.add_argument("files", nargs="+")
+    ap.add_argument("pattern", nargs="?")
+    ap.add_argument("files", nargs="*")
+    ap.add_argument("--batch", metavar="FILE",
+                    help="JSON array of queries (or - for stdin): run them "
+                         "all in one call; positional arguments are then the "
+                         "default files")
+    ap.add_argument("--max-chars", type=int, default=3000,
+                    help="batch mode: cap on the hit text printed per query "
+                         "(default 3000)")
     ap.add_argument("-e", "--regex", action="store_true",
                     help="treat PATTERN as a regular expression")
     ap.add_argument("-w", "--word", action="store_true",
@@ -172,6 +358,12 @@ def main() -> int:
     ap.add_argument("--json", action="store_true",
                     help="emit JSON records instead of grep-style lines")
     args = ap.parse_args()
+
+    if args.batch:
+        defaults = ([args.pattern] if args.pattern else []) + args.files
+        return run_batch(args, defaults)
+    if not args.pattern or not args.files:
+        ap.error("PATTERN and at least one FILE are required (or use --batch)")
 
     matcher = build_matcher(args.pattern, args.regex, args.word,
                             args.case_sensitive)

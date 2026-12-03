@@ -14,6 +14,10 @@ Usage:
     python apply_edits.py --input <original.docx> --edits <edits.json> \
         --output <output.docx> [--author "Claude"] [--normalize-nbsp]
 
+    --edits takes one or more files; they are applied in the order given, as
+    one run.  Each result then carries "source" (the file) and "source_index"
+    (the edit's position in that file) beside the run-wide "edit_index".
+
 Edits JSON format:
     [
         {
@@ -37,9 +41,27 @@ Edits JSON format:
         }
     ]
 
+"para" (every edit type):
+    - The paragraph number a reader sees: the N of "[¶N]" at the start of
+      the paragraph in the markdown extract_text.py produced (a literal ¶
+      marker, or Word's automatic paragraph numbering).  It is NOT a count
+      of Word paragraphs from the top of the file.
+    - ¶ N covers the numbered paragraph and everything up to the next
+      numbered paragraph: a block quote or a heading that follows ¶ 12
+      belongs to "para": 12.
+    - Omit "para" for text with no ¶ of its own (caption, counsel lines,
+      anything before ¶ 1) and for a draft with no paragraph numbers.  The
+      text is then searched for in the whole document.
+    - "para" is where to look first, never a licence to guess.  If the text
+      is not in that paragraph but occurs in exactly one other, the edit is
+      applied there and the result says so ("message", "para_found").  If it
+      occurs in several paragraphs and none is the one named, the edit FAILS:
+      correct "para" or lengthen the span.  It is never applied to the first
+      paragraph that happens to contain it.
+    - A draft with no paragraph numbers at all keeps the old meaning as a
+      fallback: "para" is tried as the 1-indexed Word paragraph.
+
 For "replace" edits:
-    - "para" is the 1-indexed paragraph number (¶) for disambiguation.
-      If omitted, searches all paragraphs.
     - "old" is the exact text to find and mark as deleted.  Use the shortest
       span that is unique within its paragraph — the deletion and insertion
       are exactly this wide, so extra context widens the redline.  If the span
@@ -58,12 +80,10 @@ Typographic normalization:
     count is reported as "nbsp_normalized" and must be disclosed to the user.
 
 For "comment" edits:
-    - "para" is the paragraph number.
     - "anchor" is the text the comment attaches to.
     - "comment" is the comment text.
 
 For "hyperlink" edits:
-    - "para" is the paragraph number (optional).
     - "anchor" is the existing text to turn into a clickable link.
     - "url" is the link target (external).
     - This is NOT a tracked change — it wraps existing text in a hyperlink
@@ -372,15 +392,128 @@ def get_run_text(run_elem):
     return "".join(texts)
 
 
-def find_paragraph_by_number(dom, para_num):
-    """Find the para_num-th w:p element (1-indexed) in the document body."""
-    body = dom.getElementsByTagName("w:body")
-    if not body:
+class ParagraphMap:
+    """¶ number -> the w:p elements a reader would call that paragraph.
+
+    Built with extract_text.paragraph_numbers(), so "para" in an edit means
+    the number shown in the extracted markdown.  A numbered paragraph owns
+    every w:p up to the next numbered one (its block quotes, a heading that
+    follows it).  A number can occur more than once (a memo whose numbered
+    lists restart), so each number maps to a list of regions.
+    """
+
+    def __init__(self, dom, zip_entries):
+        self.regions = {}     # number -> [[w:p, ...], ...]
+        self._number_of = {}  # id(w:p) -> number
+        try:
+            import extract_text
+            pairs = extract_text.paragraph_numbers(
+                dom, zip_entries.get("word/numbering.xml"),
+                zip_entries.get("word/styles.xml"))
+        except Exception:     # no map: callers fall back to Word-paragraph order
+            return
+        region = None
+        current = None
+        for para, number in pairs:
+            if number is not None:
+                current = number
+                region = []
+                self.regions.setdefault(number, []).append(region)
+            if region is not None:
+                region.append(para)
+                self._number_of[id(para)] = current
+
+    def number_of(self, para):
+        return self._number_of.get(id(para))
+
+
+# Set by main() once the document is parsed.  None (a caller that never set
+# it) or a map with no numbered paragraphs means "para" is tried as a
+# 1-indexed Word paragraph, as before paragraph numbers were understood.
+_PARA_MAP = None
+
+
+def set_paragraph_map(dom, zip_entries):
+    global _PARA_MAP
+    _PARA_MAP = ParagraphMap(dom, zip_entries)
+    return _PARA_MAP
+
+
+def _as_int(value):
+    try:
+        return int(str(value).strip().lstrip("¶").strip())
+    except (TypeError, ValueError):
         return None
-    paragraphs = body[0].getElementsByTagName("w:p")
+
+
+def _body_paragraph_list(dom):
+    body = dom.getElementsByTagName("w:body")
+    return list(body[0].getElementsByTagName("w:p")) if body else []
+
+
+def find_paragraph_by_number(dom, para_num):
+    """The paragraph an edit's "para" names: the first w:p of ¶ para_num.
+
+    In a draft with no paragraph numbers, the para_num-th w:p (1-indexed).
+    """
+    para_num = _as_int(para_num)
+    if para_num is None:
+        return None
+    if _PARA_MAP is not None and _PARA_MAP.regions:
+        regions = _PARA_MAP.regions.get(para_num)
+        return regions[0][0] if regions else None
+    paragraphs = _body_paragraph_list(dom)
     if para_num < 1 or para_num > len(paragraphs):
         return None
     return paragraphs[para_num - 1]
+
+
+def resolve_paragraph(dom, text, para_num=None):
+    """Find the paragraph an edit means.  Returns (paragraph, note, error).
+
+    ``para_num`` is tried first (see "para" in the module docstring).  When
+    the text is not there, a whole-document search is accepted only if it
+    finds exactly one paragraph; ``note`` then says where the edit went.
+    Several candidates with none of them the paragraph named is an ``error``:
+    a tracked change in the wrong paragraph is worse than a reported failure.
+    Text found nowhere returns (None, None, None).
+    """
+    paragraphs = _body_paragraph_list(dom)
+    wanted = _as_int(para_num)
+    if not text:
+        return (find_paragraph_by_number(dom, wanted)
+                if wanted is not None else None), None, None
+    norm_text = _normalize_for_search(text)
+
+    def has(p):
+        return norm_text in _normalize_for_search(get_paragraph_text(p))
+
+    numbered = _PARA_MAP is not None and bool(_PARA_MAP.regions)
+    if wanted is not None:
+        if numbered:
+            for region in _PARA_MAP.regions.get(wanted, []):
+                for p in region:
+                    if has(p):
+                        return p, None, None
+        elif 1 <= wanted <= len(paragraphs) and has(paragraphs[wanted - 1]):
+            return paragraphs[wanted - 1], None, None
+
+    hits = [p for p in paragraphs if has(p)]
+    if not hits:
+        return None, None, None
+    if len(hits) == 1:
+        note = None
+        if wanted is not None and numbered:
+            found = _PARA_MAP.number_of(hits[0])
+            where = f"¶ {found}" if found is not None else "an unnumbered paragraph"
+            note = (f"not in ¶ {wanted}; applied to the only paragraph "
+                    f"containing it ({where})")
+        return hits[0], note, None
+    where = (f"none of them in ¶ {wanted}" if wanted is not None
+             else 'no "para" was given')
+    return None, None, (
+        f"text occurs in {len(hits)} paragraphs and {where}; correct "
+        f'"para" or lengthen the span: {text[:80]}')
 
 
 def find_paragraph_containing(dom, text, para_num=None):
@@ -842,12 +975,13 @@ def apply_replace(dom, edit, edit_index, author, timestamp, next_id,
     para_num = edit.get("para")
     comment_text = edit.get("comment")
 
-    para = find_paragraph_containing(dom, old_text, para_num)
+    para, _note, problem = resolve_paragraph(dom, old_text, para_num)
     if para is None:
         return {
             "edit_index": edit_index,
             "status": "error",
-            "message": f"Could not find paragraph containing: {old_text[:80]}..."
+            "message": problem or
+            f"Could not find paragraph containing: {old_text[:80]}..."
         }
 
     # Collect runs (w:r elements, including inside tracked changes and hyperlinks)
@@ -1022,14 +1156,14 @@ def apply_comment(dom, edit, edit_index, next_id, comment_writer):
     comment_text = edit["comment"]
     para_num = edit.get("para")
 
-    para = find_paragraph_containing(dom, anchor_text, para_num)
-    if para is None and para_num:
+    para, _note, problem = resolve_paragraph(dom, anchor_text, para_num)
+    if para is None and para_num and not problem:
         para = find_paragraph_by_number(dom, para_num)
     if para is None:
         return {
             "edit_index": edit_index,
             "status": "error",
-            "message": (
+            "message": problem or (
                 f"Could not find paragraph for comment anchor: "
                 f"{anchor_text[:80]}..."
             ),
@@ -1150,12 +1284,13 @@ def apply_hyperlink(dom, edit, edit_index, rel_id_gen, rels_dom):
         return {"edit_index": edit_index, "status": "error",
                 "message": "hyperlink edit requires 'url' and 'anchor'"}
 
-    para = find_paragraph_containing(dom, anchor, para_num)
-    if para is None and para_num:
+    para, _note, problem = resolve_paragraph(dom, anchor, para_num)
+    if para is None and para_num and not problem:
         para = find_paragraph_by_number(dom, para_num)
     if para is None:
         return {"edit_index": edit_index, "status": "error",
-                "message": f"Could not find paragraph for anchor: {anchor[:80]}..."}
+                "message": problem or
+                f"Could not find paragraph for anchor: {anchor[:80]}..."}
 
     # Direct-child runs only — avoid nesting in existing hyperlinks/tracked changes.
     text_map = []
@@ -1245,8 +1380,8 @@ def main():
         help="Path to original .docx file",
     )
     parser.add_argument(
-        "--edits", required=True,
-        help="Path to edits JSON file",
+        "--edits", required=True, nargs="+", action="extend",
+        help="Path to one or more edits JSON files, applied in order",
     )
     parser.add_argument(
         "--author", default="Claude",
@@ -1271,17 +1406,23 @@ def main():
     if not input_path.is_file():
         _die(f"Input file not found: {args.input}")
 
-    edits_path = Path(args.edits)
-    if not edits_path.is_file():
-        _die(f"Edits file not found: {args.edits}")
-
-    try:
-        edits = json.loads(edits_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        _die(f"Invalid JSON in edits file: {e}")
-
-    if not isinstance(edits, list):
-        _die("Edits must be a JSON array")
+    edits = []
+    origins = []   # (file name, index within that file) per edit
+    for name in args.edits:
+        edits_path = Path(name)
+        if not edits_path.is_file():
+            _die(f"Edits file not found: {name}")
+        try:
+            batch = json.loads(edits_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            _die(f"Invalid JSON in edits file {name}: {e}")
+        if not isinstance(batch, list):
+            _die(f"Edits must be a JSON array: {name}")
+        for j, edit in enumerate(batch):
+            if not isinstance(edit, dict):
+                _die(f"Edit {j} in {name} is not a JSON object")
+            edits.append(edit)
+            origins.append((edits_path.name, j))
 
     # ------------------------------------------------------------------
     # Read all ZIP entries into memory
@@ -1315,6 +1456,8 @@ def main():
     ct_key = "[Content_Types].xml"
     ct_dom = defusedxml.minidom.parseString(zip_entries[ct_key])
 
+    para_map = set_paragraph_map(doc_dom, zip_entries)
+
     next_id = make_id_generator(doc_dom)
     rel_id_gen = make_rel_id_generator(rels_dom)
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1340,6 +1483,14 @@ def main():
         edit_type = edit.get("type", "replace")
         edit = _strip_extraction_markers(doc_dom, edit)
 
+        # Where the edit will land, worked out before it changes anything.
+        target = edit.get("old") if edit_type == "replace" else (
+            edit.get("anchor") or edit.get("display"))
+        placed, note = None, None
+        if isinstance(target, str) and target:
+            placed, note, _problem = resolve_paragraph(
+                doc_dom, target, edit.get("para"))
+
         if edit_type == "replace":
             result = apply_replace(
                 doc_dom, edit, i, args.author, timestamp, next_id,
@@ -1357,6 +1508,13 @@ def main():
                 "status": "error",
                 "message": f"Unknown edit type: {edit_type}",
             }
+
+        if note and result["status"] != "error":
+            result["message"] = "; ".join(
+                m for m in (result.get("message"), note) if m)
+            result["para_found"] = para_map.number_of(placed)
+        if len(args.edits) > 1:
+            result["source"], result["source_index"] = origins[i]
 
         results.append(result)
         if result["status"] == "error":
