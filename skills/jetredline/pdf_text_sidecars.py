@@ -244,6 +244,11 @@ def main() -> int:
         if rec is not None:
             records.append(rec)
             r["concealed_findings"] = len(rec.get("findings", []))
+            # What to call the removed text: concealed, or OCR text over a
+            # faint or blank stretch of a scan (withheld, not concealment).
+            hid, _scan = hidden_scan.count_kinds(rec.get("findings"))
+            r["removed_kind"] = ("concealed" if hid
+                                 else "unseen scan-text")
             r["hidden_scanned"] = bool(rec.get("scanned"))
     hidden_summary = None
     if args.hidden_dir and records:
@@ -265,15 +270,17 @@ def main() -> int:
             elif r["status"] == "kept":
                 print(f"kept     {name}")
             elif r["status"] == "redacted":
-                print(f"redacted {name}  ({r['concealed_removed']} concealed "
-                      f"passage(s) removed)")
+                print(f"redacted {name}  ({r['concealed_removed']} "
+                      f"{r.get('removed_kind', 'concealed')} passage(s) "
+                      f"removed)")
             else:
                 pages = r["pages"]
                 detail = (f"({pages} page{'s' if pages != 1 else ''}, "
                           f"{r['chars']:,} chars)")
                 tail = "  <- needs the OCR ladder" if r["status"] == "empty" else ""
                 if r.get("concealed_removed"):
-                    tail += (f"  <- {r['concealed_removed']} concealed "
+                    tail += (f"  <- {r['concealed_removed']} "
+                             f"{r.get('removed_kind', 'concealed')} "
                              f"passage(s) removed")
                 print(f"{r['status']:<8} {name}  {detail}{tail}")
         for msg in problems:

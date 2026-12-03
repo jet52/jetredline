@@ -415,3 +415,25 @@ def test_authority_inventory_flags_and_redacts(tmp_path, capsys):
     assert "CONCEALED TEXT in 1 supplied file(s): Treatise.pdf" in err
     assert "recommend reversal" not in err
     assert (tmp_path / "hidden" / S.SUMMARY_NAME).is_file()
+
+
+def test_a_file_with_only_scanned_page_findings_is_not_called_concealed():
+    scan = {"detector": "concealed", "page": 4, "text": "faint words here",
+            "explanation": "invisible text mode", "scanned_page": True}
+    hid = {"detector": "concealed", "page": 3, "text": "white words here",
+           "explanation": "white on white", "scanned_page": False}
+    base = {"kind": "pdf", "scanned": True, "coverage_line": ""}
+    records = {
+        "/x/R9.pdf": dict(base, file="/x/R9.pdf", findings=[scan]),
+        "/x/Br.pdf": dict(base, file="/x/Br.pdf", findings=[hid, scan]),
+    }
+    assert S.count_kinds([hid, scan, scan]) == (1, 2)
+    shown = S.render_summary(S.build_summary(records))
+    assert "SCAN TEXT    R9.pdf: 1 OCR passage(s)" in shown
+    assert "CONCEALED    R9.pdf" not in shown
+    assert ("CONCEALED    Br.pdf: 1 passage(s), plus 1 OCR passage(s) on "
+            "scanned pages") in shown
+    report = S.build_report(records)
+    concealed_at = report.index("## Documents with concealed text")
+    scan_at = report.index("## Documents with OCR text over a blank or faint scan")
+    assert concealed_at < report.index("### Br.pdf") < scan_at < report.index("### R9.pdf")

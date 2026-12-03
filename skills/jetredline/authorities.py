@@ -511,16 +511,29 @@ def _scan_for_concealed_text(files: list[dict], hidden_dir: Path) -> None:
             f["concealed_text"] = None
             continue
         f["concealed_text"] = len(review.spans)
+        hid, _scan = hidden_scan.count_kinds(record.get("findings"))
+        f["concealed_text_kind"] = (None if not review.spans else
+                                    "concealed" if hid else "scan-text")
         if review.spans and f.get("text_sample"):
             f["text_sample"], _n = hidden_text.redact_concealed(
                 f["text_sample"], review)
     hidden_scan.record_results(hidden_dir, records)
-    flagged = [f["name"] for f in files if f["concealed_text"]]
+    flagged = [f["name"] for f in files if f["concealed_text"]
+               and f.get("concealed_text_kind") != "scan-text"]
+    scan_text = [f["name"] for f in files
+                 if f.get("concealed_text_kind") == "scan-text"]
     unscanned = [f["name"] for f in files if f["concealed_text"] is None]
     if flagged:
         print(f"authorities: CONCEALED TEXT in {len(flagged)} supplied "
               f"file(s): {', '.join(flagged)}. Do not extract text from "
               f"these; report them.", file=sys.stderr)
+    if scan_text:
+        print(f"authorities: OCR text with nothing visible beneath it in "
+              f"{len(scan_text)} supplied file(s): {', '.join(scan_text)}. "
+              f"Usually a faint or blank stretch of a scan, not concealment; "
+              f"it was withheld from the text sample. Look at the page "
+              f"(render it) before relying on that file's silence.",
+              file=sys.stderr)
     if unscanned:
         print(f"authorities: {len(unscanned)} supplied file(s) NOT scanned "
               f"for concealed text (not the same as clean)", file=sys.stderr)
