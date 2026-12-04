@@ -180,7 +180,7 @@ def _has_plural_marker(text: str, anchor_start: int) -> bool:
     window = text[max(0, anchor_start - 40) : anchor_start + 40]
     return bool(
         re.search(
-            r"§§|\b(?:Sections|Secs?s\.|Secs\.|chs\.|Chs\.|Rules|Articles|Arts\.)",
+            r"§§|\b(?:Sections|Secs?s\.|Secs\.|chs\.|Chs\.|Chapters|Rules|Articles|Arts\.)",
             window,
             re.IGNORECASE,
         )

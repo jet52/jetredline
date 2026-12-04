@@ -67,25 +67,75 @@ _NDCC_CHAPTER = re.compile(
     re.IGNORECASE,
 )
 
+# What follows an N.D.C.C. chapter match when the number goes on. Arity names
+# the unit: an N.D.C.C. chapter has two groups and an N.D.A.C. chapter three,
+# so "chapter 43-02-05" is the Administrative Code's chapter and reading its
+# first two groups as "N.D.C.C. ch. 43-02" writes an authority that was never
+# cited. That truncation produced a third of the chapter cross-references in
+# the Administrative Code (651 of 1,975, 2026-11-30).
+_CHAPTER_CONTINUES = re.compile(
+    rf'(?P<sep>{_SEP})\d+(?:\.\d+)?(?P<fourth>{_SEP}\d)?')
+
+# A Century Code label standing directly before a chapter marker ("North
+# Dakota Century Code chapter 43-61-03"). A three-group number under that
+# label is a section the drafter called a chapter, not an N.D.A.C. chapter.
+_CENTURY_CODE_BEFORE = re.compile(
+    r'(?:Century\s+Code|N[\s.]*D[\s.]*C(?:ent)*[.\s]*C(?:ode)*)[,.\s]{0,3}$',
+    re.IGNORECASE,
+)
+
+# The same label standing after the number, past the rest of a range:
+# "chapter 15-47-27 of the North Dakota Century Code", "Chapter 10-04-17,
+# N.D.C.C.", "Chapter 58-03-11 to 58-03-15 of the North Dakota Century Code".
+_CENTURY_CODE_AFTER = re.compile(
+    rf'(?:\s*(?:to|through|and|[-–—,])\s*\d[\d.]*(?:{_SEP}\d[\d.]*)*)*'
+    r'[,\s]*(?:of\s+(?:the\s+)?)?'
+    r'(?:North\s+Dakota\s+Century\s+Code|N[\s.]*D[\s.]*C(?:ent)*[.\s]*C(?:ode)*)',
+    re.IGNORECASE,
+)
+
+# An Administrative Code label after the number settles it the other way,
+# whatever stands before: "N.D.C.C. Chapter 75-01-01, N.D.A.C., describes"
+# is two sentences, and the first one's label is not this chapter's.
+_ADMIN_CODE_AFTER = re.compile(
+    r'[,\s]*(?:of\s+(?:the\s+)?)?'
+    r'(?:(?:North\s+Dakota\s+|state\'s\s+)?Admin(?:istrative)?\.?\s+Code'
+    r'|N[\s.]*D[\s.]*A(?:dm(?:in)?)?[.\s]*(?:Code|C))',
+    re.IGNORECASE,
+)
+
 # ---------------------------------------------------------------------------
 # NDAC: N.D.A.C. § 43-02-05-01
+# The title group runs to three digits: titles 108 and 112 exist.
 # ---------------------------------------------------------------------------
 _NDAC_SECTION = re.compile(
     r'N[\s.]*D[\s.]*A(?:dmin)*[.\s]*(?:Code|C|Rules|R)*[,.\s]*[^\s\d]{0,3}\s*'
-    rf'(\d{{1,2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}'
+    rf'(\d{{1,3}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}'
     rf'(\d{{2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?)',
     re.IGNORECASE,
 )
 
 _NDAC_CHAPTER = re.compile(
     r'N[\s.]*D[\s.]*A(?:dmin)*[.\s]*(?:Code|C|Rules|R)*[,.\s]{0,2}'
-    r'(?:Ch\.|ch\.|Ch|ch)\s*'
-    rf'(\d{{1,2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?)',
+    r'(?:chs?\.|chs?|chapters?)\s*'
+    rf'(\d{{1,3}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?)'
+    rf'(?!\d)(?!\.\d)(?!{_SEP}\d)',
+    re.IGNORECASE,
+)
+
+# N.D.A.C. chapter with no code named: "chapter 43-02-05". Three groups are
+# enough, as four are for a section (_NDAC_SECTION_FWD): the Century Code has
+# no three-group chapter. The lookaheads keep it off the head of a four-group
+# section number.
+_NDAC_CHAPTER_BARE = re.compile(
+    r'(?<!\w)(?:chapters?|chs?\.?)\s+'
+    rf'(\d{{1,3}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?)'
+    rf'(?!\d)(?!\.\d)(?!{_SEP}\d)',
     re.IGNORECASE,
 )
 
 _NDAC_REVERSE = re.compile(
-    rf'(\d{{2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}'
+    rf'(?<!\d)(\d{{1,3}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}'
     rf'(\d{{2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?)'
     r'(?:(?:\([a-z\d]*\))*|[^\d;\]])(?:,\s{0,3})'
     r'N[\s.]*D[\s.]*A(?:dmin)*[.\s]*(?:Code|C|Rules|R)*',
@@ -101,7 +151,7 @@ _NDAC_REVERSE = re.compile(
 # is sufficient. The optional "(n)" is captured as a subsection pinpoint.
 _NDAC_SECTION_FWD = re.compile(
     r'(?:[Ss]ections?|[Ss]ecs?\.?)\s+'
-    rf'(\d{{1,2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}'
+    rf'(\d{{1,3}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?){_SEP}'
     rf'(\d{{2}}(?:\.\d+)?){_SEP}(\d{{2}}(?:\.\d+)?)'
     r'(?:\(([^)]+)\))?'
     r'(?:[,\s]*(?:of\s+the\s+)?'
@@ -631,6 +681,13 @@ class NDMatcher(BaseMatcher):
                 return None
             return [c.components[f"part{i}"] for i in range(1, 5)]
 
+        def ndac_chapter_groups(c: Citation) -> list[str] | None:
+            if c.cite_type != CitationType.REGULATION or "part4" in c.components:
+                return None
+            if "part3" not in c.components:
+                return None
+            return [c.components[f"part{i}"] for i in range(1, 4)]
+
         def const_groups(c: Citation) -> list[str] | None:
             # The article is Roman and is not part of the enumerable number:
             # "art. VI, §§ 2 and 6" is a list of sections within one article.
@@ -648,6 +705,7 @@ class NDMatcher(BaseMatcher):
             EnumSpec(3, self._build_ndcc_section, ndcc_section_groups, allow_truncated=True),
             EnumSpec(2, self._build_ndcc_chapter, ndcc_chapter_groups),
             EnumSpec(4, self._build_ndac_section, ndac_groups, allow_truncated=True),
+            EnumSpec(3, self._build_ndac_chapter, ndac_chapter_groups),
             EnumSpec(1, self._build_const_section, const_groups),
             EnumSpec(1, self._build_rule, rule_groups),
         ]
@@ -703,6 +761,18 @@ class NDMatcher(BaseMatcher):
             jurisdiction="nd",
             normalized=f"N.D.A.C. § {p1}-{p2}-{p3}-{p4}",
             components={"part1": p1, "part2": p2, "part3": p3, "part4": p4},
+            sources=[Source("ndlegis", ndac_url(p1, p2, p3))],
+            position=pos,
+        )
+
+    def _build_ndac_chapter(self, anchor, groups, raw, pos) -> Citation | None:
+        p1, p2, p3 = groups
+        return Citation(
+            raw_text=raw,
+            cite_type=CitationType.REGULATION,
+            jurisdiction="nd",
+            normalized=f"N.D.A.C. ch. {p1}-{p2}-{p3}",
+            components={"part1": p1, "part2": p2, "part3": p3},
             sources=[Source("ndlegis", ndac_url(p1, p2, p3))],
             position=pos,
         )
@@ -785,6 +855,8 @@ class NDMatcher(BaseMatcher):
             if old_spans and m.group(0)[:1] in "Cc" and any(
                     s <= m.start(1) < e for s, e in old_spans):
                 continue
+            if self._chapter_is_truncated(text, m.end()):
+                continue
 
             title_full = f"{title}.{title_dec}" if title_dec else title
             chapter_full = f"{chapter}.{chapter_dec}" if chapter_dec else chapter
@@ -806,6 +878,26 @@ class NDMatcher(BaseMatcher):
                 position=m.start(),
             ))
 
+    @staticmethod
+    def _chapter_is_truncated(text: str, end: int) -> bool:
+        """Is a two-group chapter match the head of a longer number?
+
+        A third group makes it an N.D.A.C. chapter ("chapter 43-02-05") and a
+        fourth an N.D.A.C. section; neither is the N.D.C.C. chapter its first
+        two groups spell. A RANGE of chapters also runs to four groups
+        ("chs. 32-03.1 – 32-03.2"), and there the anchor is real, so four
+        groups count as one number only when the join is a plain hyphen with
+        nothing before it (a line wrap puts its whitespace after the hyphen).
+        """
+        if text[end:end + 1].isdigit():
+            return True
+        more = _CHAPTER_CONTINUES.match(text, end)
+        if more is None:
+            return False
+        if more.group("fourth") is None:
+            return True
+        return more.group("sep")[:1] == "-"
+
     def _match_ndac(self, text: str, results: list[Citation]):
         for m in _NDAC_SECTION.finditer(text):
             p1, p2, p3, p4 = m.group(1), m.group(2), m.group(3), m.group(4)
@@ -821,17 +913,26 @@ class NDMatcher(BaseMatcher):
             ))
 
         for m in _NDAC_CHAPTER.finditer(text):
-            p1, p2, p3 = m.group(1), m.group(2), m.group(3)
-            normalized = f"N.D.A.C. ch. {p1}-{p2}-{p3}"
-            results.append(Citation(
-                raw_text=m.group(0),
-                cite_type=CitationType.REGULATION,
-                jurisdiction="nd",
-                normalized=normalized,
-                components={"part1": p1, "part2": p2, "part3": p3},
-                sources=[Source("ndlegis", ndac_url(p1, p2, p3))],
-                position=m.start(),
-            ))
+            results.append(self._build_ndac_chapter(
+                None, [m.group(1), m.group(2), m.group(3)], m.group(0), m.start()))
+
+        for m in _NDAC_CHAPTER_BARE.finditer(text):
+            # "North Dakota Century Code chapter 43-61-03" and "chapter
+            # 15-47-27 of the North Dakota Century Code" name a Century Code
+            # section and call it a chapter: the number printed is a section
+            # number, and the Century Code has no three-group chapter. Read
+            # as the section, as "N.D.C.C. ch. 43-61-03" already is.
+            if not _ADMIN_CODE_AFTER.match(text, m.end()) and (
+                    _CENTURY_CODE_AFTER.match(text, m.end())
+                    or _CENTURY_CODE_BEFORE.search(
+                        text, max(0, m.start() - 40), m.start())):
+                if len(m.group(1).split(".")[0]) <= 2:
+                    results.append(self._build_ndcc_section(
+                        None, [m.group(1), m.group(2), m.group(3)],
+                        m.group(0), m.start()))
+                continue
+            results.append(self._build_ndac_chapter(
+                None, [m.group(1), m.group(2), m.group(3)], m.group(0), m.start()))
 
         for m in _NDAC_REVERSE.finditer(text):
             p1, p2, p3 = m.group(1), m.group(2), m.group(3)

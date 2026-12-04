@@ -147,6 +147,12 @@ vendor-ndrules:
 	python3 skills/jetredline/nd_rules_export.py
 
 drift-check:
+	@if [ -d $(JETCITE_SRC) ]; then \
+	  diff -rq -x __pycache__ $(JETCITE_SRC) $(JETCITE_DEST) >/dev/null || { echo "DRIFT: $(JETCITE_DEST) differs from canonical $(JETCITE_SRC) — run 'make vendor-jetcite'"; exit 1; }; \
+	  echo "jetcite: in sync with canonical."; \
+	else \
+	  echo "jetcite: canonical repo not present ($(JETCITE_SRC)); skipping drift check."; \
+	fi
 	@if [ -f $(SPLITMARKS_SRC) ]; then \
 	  cmp -s $(SPLITMARKS_SRC) $(SPLITMARKS_DEST) || { echo "DRIFT: $(SPLITMARKS_DEST) differs from canonical $(SPLITMARKS_SRC) — run 'make vendor-splitmarks'"; exit 1; }; \
 	  echo "splitmarks: in sync with canonical."; \
