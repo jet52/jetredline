@@ -212,6 +212,8 @@ HTML — the page needs it to show the record and the authorities.
 | `a` | Stop (or resume) jumping to the next citation automatically |
 | `?` | Show all shortcuts |
 
+For a U.S. Supreme Court case, the official-print view shows only that case's pages from the U.S. Reports, opened at the cited page with the quoted words highlighted. If the cited page is not part of the case, the pane says so.
+
 Most of a pass is `Space` when a citation checks out and `f` when it does not.
 Use `h` and `l` to put the official text or the scanned page in front of you
 before you decide.
@@ -267,6 +269,7 @@ jetredline/
 │       ├── cite_review.py          # Interactive citation review HTML generator
 │       ├── analysis_to_html.py     # Analysis report → readable, printable HTML
 │       ├── parallel_check.py       # Parallel-cite consistency check (ndlaw / CourtListener)
+│       ├── usreports_pdf.py        # U.S. Reports official print: one case's pages, by printed page
 │       ├── review_state.py         # Review marks round-trip: export → case folder → next run
 │       ├── ndlaw_export.py         # ND opinion text/URL export from ndlaw corpus
 │       ├── nd_rules_export.py      # Regenerates the appellate-rules reference from ndlaw
@@ -333,7 +336,7 @@ jetredline/
 
 ### Network access in sandboxed environments
 
-jetcite resolves and verifies citations against official-source domains (ndcourts.gov, courtlistener.com, etc.). Sandboxed Claude environments (Cowork, Claude Code) block outbound traffic to non-allowlisted hosts, which silently degrades ND opinion links to a search URL rather than the direct PDF. Add the domains listed in [`skills/jetredline/lib/jetcite/NETWORK.md`](skills/jetredline/lib/jetcite/NETWORK.md) to the egress allowlist (Cowork: sandbox settings → **Allow network egress** → **Additional allowed domains**; Claude Code: `sandbox.network.allowedDomains`), then start a new session. Also add **`ndlaw.org` and `*.ndlaw.org`** — two entries, since the wildcard does not cover the apex. The citation-review step pulls ND opinion text from the public ndlaw server at `https://ndlaw.org/mcp`; without it, that text has to be scribed through the model. Each run starts with `preflight.py`, which names any blocked host and the entry to add.
+jetcite resolves and verifies citations against official-source domains (ndcourts.gov, courtlistener.com, etc.). Sandboxed Claude environments (Cowork, Claude Code) block outbound traffic to non-allowlisted hosts, which silently degrades ND opinion links to a search URL rather than the direct PDF. Add the domains listed in [`skills/jetredline/lib/jetcite/NETWORK.md`](skills/jetredline/lib/jetcite/NETWORK.md) to the egress allowlist (Cowork: sandbox settings → **Allow network egress** → **Additional allowed domains**; Claude Code: `sandbox.network.allowedDomains`), then start a new session. Also add **`ndlaw.org` and `*.ndlaw.org`** — two entries, since the wildcard does not cover the apex. The citation-review step pulls ND opinion text from the public ndlaw server at `https://ndlaw.org/mcp`; without it, that text has to be scribed through the model. For U.S. Supreme Court citations, also add **`www.supremecourt.gov`** and **`tile.loc.gov`**: the review page and Pass 3B read the case's pages from the official U.S. Reports PDFs there, and without them the page links the whole PDF and pin pages go unchecked against the official print. Each run starts with `preflight.py`, which names any blocked host and the entry to add.
 
 **CourtListener token.** The citation review page checks that parallel citations belong to one case. For federal and out-of-state reporters it asks CourtListener's search API, which answers only authenticated requests. Set `COURTLISTENER_TOKEN` (a free API token from courtlistener.com) in the environment that runs the skill. Without it those groups show as unverified, with the reason, and the Step 0 preflight says so. North Dakota citations are checked against the ndlaw corpus and need no token. The CourtListener MCP connector used for citation verification is separate and unaffected.
 

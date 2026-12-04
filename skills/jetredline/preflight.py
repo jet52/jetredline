@@ -16,6 +16,10 @@ Probes:
                      (lib/jetcite/_egress.py -- read directly, so the list
                      here cannot drift from the code that fetches).
                      Out-of-state hosts are skipped unless --all.
+  jetredline's own   One HEAD request per host jetredline itself fetches
+  hosts              outside jetcite: the official U.S. Reports PDFs
+                     (usreports_pdf.FETCH_HOSTS -- read from that file, for
+                     the same reason).
 
   CourtListener      Not a probe: whether an API token is set
                      (COURTLISTENER_TOKEN). Without one the parallel-cite
@@ -50,6 +54,7 @@ from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent
 EGRESS_FILE = SKILL_DIR / "lib" / "jetcite" / "_egress.py"
+USREPORTS_FILE = SKILL_DIR / "usreports_pdf.py"
 
 NDLAW_URL = "https://ndlaw.org/mcp"
 NDLAW_ENTRIES = "`ndlaw.org` and `*.ndlaw.org`"
@@ -153,15 +158,34 @@ def load_registry() -> dict[str, str]:
     return dict(mod.EGRESS_ALLOWLIST)
 
 
+def load_own_hosts() -> dict[str, str]:
+    """Hosts jetredline fetches itself (not through jetcite): the
+    FETCH_HOSTS literal in usreports_pdf.py, read with ast so nothing in
+    that module runs. A failure to read it drops these probes; it never
+    stops the preflight."""
+    import ast
+    try:
+        tree = ast.parse(USREPORTS_FILE.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and getattr(node.targets[0], "id", None) == "FETCH_HOSTS"):
+                return dict(ast.literal_eval(node.value))
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
 def probe_host_for(entry: str) -> str:
     """The host to probe for an allowlist entry (`*.x.gov` -> `www.x.gov`)."""
     return "www." + entry[2:] if entry.startswith("*.") else entry
 
 
 def run(timeout: float = 8.0, include_all: bool = False,
-        registry: dict[str, str] | None = None) -> list[dict]:
+        registry: dict[str, str] | None = None,
+        own_hosts: dict[str, str] | None = None) -> list[dict]:
     """Probe everything in parallel; one result dict per probe, in order."""
     registry = load_registry() if registry is None else registry
+    own_hosts = load_own_hosts() if own_hosts is None else own_hosts
     checks = [("ndlaw.org", NDLAW_ENTRIES, NDLAW_LOSS,
                lambda: probe_ndlaw(timeout))]
     for entry, enables in registry.items():
@@ -169,6 +193,14 @@ def run(timeout: float = 8.0, include_all: bool = False,
         if host in OUT_OF_STATE and not include_all:
             continue
         checks.append((host, f"`{entry}`", f"loses {enables}",
+                       lambda h=host: probe_host(h, timeout)))
+    probed = {c[0] for c in checks}
+    for host, enables in own_hosts.items():
+        if host in probed:
+            continue
+        checks.append((host, f"`{host}`",
+                       f"loses {enables}; the pane falls back to linking "
+                       "the whole PDF",
                        lambda h=host: probe_host(h, timeout)))
     with ThreadPoolExecutor(max_workers=8) as pool:
         futures = [pool.submit(fn) for *_, fn in checks]

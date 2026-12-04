@@ -1310,3 +1310,198 @@ class TestMissingPinpoint:
         html = _build_html("t", scan_opinion(opinion, sources_dir=None),
                            _split_paragraphs(opinion), "k", opinion)
         assert "class=\"pin-missing\"" in html and ".pin-missing {" in html
+
+
+# ---------------------------------------------------------------------------
+# U.S. Reports official-print extracts
+#
+# The bound volumes (vols 579-587) are one 700-1,200 page PDF each; linking
+# the whole volume opened the pane at its front matter. _build_us_extracts
+# cuts the case's own pages out; _build_html opens them at the pin with the
+# draft's quotation highlighted, and the link-out at the same page.
+# ---------------------------------------------------------------------------
+
+class TestUSReportsExtracts:
+    BV = "https://www.supremecourt.gov/opinions/boundvolumes/584bv.pdf"
+    OPINION = (
+        "[¶1] The defendant relies on McCoy v. Louisiana, 584 U.S. 414 (2018). "
+        "The issue was “whether it is unconstitutional to allow defense "
+        "counsel to concede guilt.” Id. at 420. The Court said "
+        "“[s]uch an admission blocks the defendant’s right.” "
+        "Id. at 428. See id. at 450.\n")
+
+    @staticmethod
+    def _extract():
+        from usreports_pdf import CaseExtract
+        return CaseExtract(volume=584, first_page=414, last_page=439,
+                           pdf=None, source_url=TestUSReportsExtracts.BV,
+                           source_start=486, n_pages=26,
+                           page_map={414 + k: k + 1 for k in range(26)})
+
+    def _cites(self):
+        op = self.OPINION
+        base = {"cite_type": "us_supreme_court", "jurisdiction": "us",
+                "official_pdf_url": self.BV,
+                "url": "https://supreme.justia.com/cases/federal/us/584/414"}
+        out = [dict(base, cite_text="584 U.S. 414", normalized="584 U.S. 414",
+                    position=op.index("584 U.S. 414"))]
+        for pin in ("420", "428", "450"):
+            text = f"Id. at {pin}" if pin != "450" else f"id. at {pin}"
+            out.append(dict(base, cite_text=text,
+                            normalized=f"Id. at {pin}", pinpoint=f"at {pin}",
+                            pin_page=pin, parent_normalized="584 U.S. 414",
+                            cite_type="pin_cite", position=op.index(text)))
+        return out
+
+    def _data(self, us_extracts):
+        op = self.OPINION
+        return _data(_build_html("t", self._cites(), _split_paragraphs(op),
+                                 "k", op, us_extracts=us_extracts))
+
+    def test_pin_opens_extract_page_with_quote(self):
+        from urllib.parse import unquote
+        data = self._data({"584 U.S. 414": {"extract": self._extract(),
+                                            "viewer": "x_pdfs/US_584_414.html"}})
+        by = {d["cite_text"]: d["official_pdf"] for d in data}
+        v420 = unquote(by["Id. at 420"]["viewer"])
+        assert v420.startswith("x_pdfs/US_584_414.html#page=7&hl=")
+        assert "whether it is unconstitutional" in v420
+        # Brackets split the quotation; the altered word is not searched.
+        v428 = unquote(by["Id. at 428"]["viewer"])
+        assert "#page=15&hl=an admission blocks" in v428
+        assert "[s]" not in v428 and "uch an" not in v428
+        # The link-out opens the full volume at the same printed page.
+        assert by["Id. at 420"]["url"] == self.BV + "#page=492"
+        # A bare first cite opens the case's first page, nothing to highlight.
+        assert by["584 U.S. 414"]["viewer"].endswith("#page=1")
+        assert by["584 U.S. 414"]["url"] == self.BV
+
+    def test_pin_outside_the_case_is_flagged(self):
+        data = self._data({"584 U.S. 414": {"extract": self._extract(),
+                                            "viewer": "x_pdfs/US_584_414.html"}})
+        d = next(x for x in data if x["cite_text"] == "id. at 450")
+        assert "not in this case" in d["official_pdf"]["pin_note"]
+        assert "414–439" in d["official_pdf"]["pin_note"]
+        assert d["official_pdf"]["url"] == self.BV
+        assert d["official_pdf"]["viewer"].endswith("#page=1")
+
+    def test_link_pdfs_mode_still_pages_the_link(self):
+        data = self._data({"584 U.S. 414": {"extract": self._extract(),
+                                            "viewer": None}})
+        d = next(x for x in data if x["cite_text"] == "Id. at 428")
+        assert d["official_pdf"]["viewer"] is None
+        assert d["official_pdf"]["url"] == self.BV + "#page=500"
+
+    def test_without_extract_bound_volume_link_is_unchanged(self):
+        data = self._data({})
+        d = next(x for x in data if x["cite_text"] == "Id. at 428")
+        assert d["official_pdf"]["url"] == self.BV
+        assert d["official_pdf"]["viewer"] is None
+
+    def test_page_with_extract_parses(self, tmp_path):
+        op = self.OPINION
+        html = _build_html("t", self._cites(), _split_paragraphs(op), "k", op,
+                           us_extracts={"584 U.S. 414": {
+                               "extract": self._extract(),
+                               "viewer": "x_pdfs/US_584_414.html"}})
+        TestGeneratedJavaScriptParses()._check(html, tmp_path)
+
+    def test_build_us_extracts_writes_one_viewer_per_case(self, tmp_path,
+                                                           monkeypatch):
+        import cite_review as CR
+        calls = []
+
+        def fake_build(vol, first, out_pdf, url=None, cache_dir=None):
+            calls.append((vol, first))
+            out_pdf.write_bytes(b"%PDF-1.4 fake")
+            ex = self._extract()
+            ex.pdf = out_pdf
+            return ex
+        monkeypatch.setattr(CR._usr, "build_extract", fake_build)
+        out = tmp_path / "review.html"
+        res = CR._build_us_extracts(self._cites(), out)
+        assert calls == [(584, 414)]
+        assert res["584 U.S. 414"]["viewer"] == "review_pdfs/US_584_414.html"
+        assert (tmp_path / "review_pdfs" / "US_584_414.html").is_file()
+        res = CR._build_us_extracts(self._cites(), out, link_pdfs=True)
+        assert res["584 U.S. 414"]["viewer"] is None
+
+
+class TestDraftQuoteTerms:
+    def test_quotes_since_previous_cite_longest_first(self):
+        from cite_review import _draft_quote_terms
+        text = ("A “different quote here” X, 1 U.S. 1. The "
+                "“lawyer’s province” and “reserved for the "
+                "client.” Id. at 2.")
+        start = text.index("1 U.S. 1") + len("1 U.S. 1")
+        terms = _draft_quote_terms(text, start, text.index("Id. at 2"))
+        assert terms.split("||") == ["reserved for the client.",
+                                     "lawyer’s province"]
+
+    def test_long_quote_gets_opening_words_fallback(self):
+        from cite_review import _draft_quote_terms
+        q = "one two three four five six seven eight nine ten"
+        terms = _draft_quote_terms(f"“{q}”", 0, len(q) + 2)
+        assert terms.split("||") == [q, "one two three four five six"]
+
+    def test_no_quotes(self):
+        from cite_review import _draft_quote_terms
+        assert _draft_quote_terms("No quotation here.", 0, 18) == ""
+
+
+class TestViewerNormalizer:
+    """The PDF.js viewer's matcher, run under node. It must fold the official
+    print's artifacts the same way on both sides of a comparison."""
+
+    @staticmethod
+    def _norm(strings):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not on PATH")
+        from cite_review import _pdfjs_viewer_template
+        page = _pdfjs_viewer_template()
+        start = page.index("function normWithMap(")
+        end = page.index("// Find a candidate in normalized text.")
+        js = (page[start:end] + "\nconsole.log(JSON.stringify("
+              + json.dumps(strings) + ".map(norm)));")
+        r = subprocess.run([node, "-e", js], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    def test_line_end_hyphen_item_joins_the_word(self):
+        # PDF.js text items joined with spaces: "de", "-", "" (EOL), "fense."
+        hay, needle = self._norm(["his own de -  fense.", "his own defense."])
+        assert hay == needle
+
+    def test_ligature_damage_meets_the_draft(self):
+        a, b, c, d = self._norm(["frst confict testifed", "first conflict testified",
+                                 "diffcult", "difficult"])
+        assert a == b and c == d
+
+    def test_soft_hyphen_and_compounds(self):
+        a, b, c = self._norm(["funda­ mental", "fundamental",
+                              "self-incrimination"])
+        assert a == b
+        assert c == self._norm(["self- incrimination"])[0]
+
+    def test_quotes_and_spaces_fold(self):
+        a, b = self._norm(["“defendant’s”  choice",
+                           '"defendant\'s" choice'])
+        assert a == b
+
+    def test_map_points_back_into_the_original(self):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not on PATH")
+        from cite_review import _pdfjs_viewer_template
+        page = _pdfjs_viewer_template()
+        js = (page[page.index("function normWithMap("):
+                   page.index("// Find a candidate in normalized text.")]
+              + "\nconst s = 'own de -  fense. And';"
+              + "\nconst r = normWithMap(s);"
+              + "\nconst at = r.out.indexOf('defense');"
+              + "\nconsole.log(JSON.stringify([s.slice(r.map[at], "
+              + "r.map[at + 6] + 1), r.out.length === r.map.length]));")
+        out = subprocess.run([node, "-e", js], capture_output=True,
+                             text=True)
+        assert json.loads(out.stdout) == ["de -  fense", True]

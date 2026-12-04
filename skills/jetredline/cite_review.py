@@ -41,6 +41,7 @@ if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 import parallel_check as _pcheck
 import review_state as _rstate
+import usreports_pdf as _usr
 
 # ---------------------------------------------------------------------------
 # Paragraph splitting
@@ -709,24 +710,44 @@ const HL = decodeURIComponent(hashParams.get('hl') || '') || SEARCH;
 
 // Normalize for matching: straight/curly quotes, dash variants, collapsed
 // whitespace \u2014 PDF extraction and record quotes rarely agree byte-for-byte.
-function norm(s) {
-  return s
-    .replace(/[\\u2018\\u2019]/g, "'")
-    .replace(/[\\u201C\\u201D]/g, '"')
-    .replace(/[\\u2013\\u2014]/g, '-')
-    .replace(/\\u00a0/g, ' ')
-    .replace(/\\s+/g, ' ');
-}
+// Print artifacts are folded too, identically on both sides of every
+// comparison (norm() is normWithMap().out, so the two cannot drift):
+//  - A hyphen, dash, or soft hyphen between word characters is dropped with
+//    any spacing around it. PDF.js extracts a line-end hyphen as its own
+//    item, so "de-/fense" reads "de - fense"; folded, it meets the draft's
+//    "defense", and "self-incrimination" matches however the line broke.
+//  - "f" and any run of "i"/"l" after it become "f": the U.S. Reports bound
+//    volumes extract the fi and fl ligatures as a bare "f" ("frst",
+//    "confict"), and collapsing the whole run gives "conflict" and
+//    "confict" the same form whichever pair the ligature took.
 
-// norm() with a map from each normalized index back to the original index \u2014
-// whitespace collapsing changes lengths, so a match found in normalized
-// space must be translated before highlighting original-offset spans.
+// The normalized text with a map from each normalized index back to the
+// original index, so a match found in normalized space can be translated
+// to original offsets before highlighting.
 function normWithMap(s) {
   const fold = { '\\u2018': "'", '\\u2019': "'", '\\u201C': '"',
-                 '\\u201D': '"', '\\u2013': '-', '\\u2014': '-' };
+                 '\\u201D': '"', '\\u2013': '-', '\\u2014': '-',
+                 '\\u00a0': ' ' };
   let out = '', map = [], prevSpace = false;
   for (let i = 0; i < s.length; i++) {
     let c = fold[s[i]] || s[i];
+    if (c === '-' || c === '\\u00ad') {
+      let j = i + 1;
+      while (j < s.length && /\\s/.test(s[j])) j++;
+      const before = out.endsWith(' ') ? out.slice(0, -1) : out;
+      if (j < s.length && /\\w/.test(s[j]) && /\\w$/.test(before)) {
+        if (before.length < out.length) { out = before; map.pop(); }
+        i = j - 1;
+        prevSpace = false;
+        continue;
+      }
+      if (c === '\\u00ad') continue;
+    }
+    if (c === 'f') {                    // ligature fold: f + any i/l run
+      out += 'f'; map.push(i); prevSpace = false;
+      while (s[i + 1] === 'i' || s[i + 1] === 'l') i++;
+      continue;
+    }
     if (/\\s/.test(c)) {
       if (prevSpace) continue;
       c = ' ';
@@ -738,6 +759,10 @@ function normWithMap(s) {
     map.push(i);
   }
   return { out, map };
+}
+
+function norm(s) {
+  return normWithMap(s).out;
 }
 
 // Find a candidate in normalized text. Bare paragraph-number candidates
@@ -3043,13 +3068,18 @@ _JS = """\
       srcBody.innerHTML = html;
     }
 
-    // Link-only official-print PDF (LOC per-case scan or supremecourt.gov
-    // bound volume). Both hosts allow framing; the browser's PDF viewer
-    // provides paging and search. A bound volume opens at its front matter —
-    // the header URL opens it in a full tab for serious reading.
+    // Official-print PDF for U.S. Reports. Normally the case's own pages,
+    // extracted at build time into the embedded viewer (opened at the pin,
+    // quotation highlighted); otherwise the official PDF itself (LOC scan
+    // or supremecourt.gov bound volume) in the browser's viewer. The header
+    // URL opens the full PDF at the cited page.
     function renderOfficialPdf() {
+      var op = d.official_pdf;
       srcBody.innerHTML =
-        '<iframe src="' + esc(d.official_pdf.url) + '"></iframe>';
+        (op.pin_note
+          ? '<div class="pin-missing">&#x26a0; ' + esc(op.pin_note) + '</div>'
+          : '') +
+        '<iframe src="' + esc(op.viewer || op.url) + '"></iframe>';
     }
 
     function renderNdlaw() {
@@ -3963,6 +3993,102 @@ def _find_quote_position(pp_text: str, quote_text: str) -> int | None:
     return i if i >= 0 else None
 
 
+# ---------------------------------------------------------------------------
+# U.S. Reports: the case's official pages, extracted and embedded
+# ---------------------------------------------------------------------------
+
+def _us_authority_key(c: dict) -> str:
+    """The first-occurrence cite a U.S. Reports entry refers to."""
+    return c.get("parent_normalized") or c.get("normalized") or c["cite_text"]
+
+
+def _build_us_extracts(citations: list[dict], output_path: Path,
+                       link_pdfs: bool = False,
+                       cache_dir: Path | None = None) -> dict[str, dict]:
+    """One official-print extract per cited U.S. Reports case.
+
+    jetcite links the official print as a whole PDF: a Library of Congress
+    per-case scan (vols 1-578) or the Court's bound volume (579-587), which
+    runs past 1,000 pages and opens at its front matter. This cuts the
+    case's own pages out (usreports_pdf.py maps printed page numbers to PDF
+    pages) and embeds them in the PDF.js viewer, so each pin opens on its
+    page with the draft's quotation highlighted. With --link-pdfs nothing is
+    embedded; the extract still supplies the #page= for the external link.
+
+    Returns {authority cite: {"extract": CaseExtract, "viewer": href|None}}.
+    Any failure leaves the citation on the plain official link.
+    """
+    import tempfile
+    out: dict[str, dict] = {}
+    seen: set[str] = set()
+    pdf_dir = output_path.parent / (output_path.stem + "_pdfs")
+    with tempfile.TemporaryDirectory() as td:
+        for c in citations:
+            url = c.get("official_pdf_url")
+            key = _us_authority_key(c)
+            if not url or key in seen:
+                continue
+            seen.add(key)
+            vf = _usr.parse_us_cite(key)
+            if not vf:
+                continue
+            vol, first = vf
+            print(f"  U.S. Reports: extracting {vol} U.S. {first} from "
+                  f"{urlparse(url).netloc} ...", file=sys.stderr)
+            ex = _usr.build_extract(vol, first, Path(td) / f"{vol}_{first}.pdf",
+                                    url=url, cache_dir=cache_dir)
+            if not ex:
+                continue
+            info = {"extract": ex, "viewer": None}
+            if not link_pdfs:
+                pdf_dir.mkdir(exist_ok=True)
+                viewer = pdf_dir / f"US_{vol}_{first}.html"
+                viewer.write_text(
+                    _pdfjs_viewer_template().replace(
+                        "__PDF_BASE64__",
+                        base64.b64encode(ex.pdf.read_bytes()).decode("ascii")),
+                    encoding="utf-8")
+                info["viewer"] = viewer.relative_to(
+                    output_path.parent).as_posix()
+            print(f"    pp. {ex.first_page}-{ex.last_page} ({ex.n_pages} "
+                  f"PDF pages, from PDF page {ex.source_start})",
+                  file=sys.stderr)
+            out[key] = info
+    return out
+
+
+_DRAFT_QUOTE_RE = re.compile(r"\u201c([^\u201d]+)\u201d|\"([^\"]+)\"")
+
+
+def _draft_quote_terms(pp_text: str, start: int, end: int) -> str:
+    """Highlight candidates for the quotations a citation supports.
+
+    The quotations are those in the draft between the previous citation (or
+    the paragraph start) and this one. Each is split at brackets and
+    ellipses into runs the source prints verbatim, longest first, with the
+    opening words of the longest as a last resort for a quotation that
+    crosses a page break. Returned ||-joined, the viewer's candidate form.
+    """
+    window = pp_text[start:end]
+    terms: list[str] = []
+    for m in _DRAFT_QUOTE_RE.finditer(window):
+        q = m.group(1) or m.group(2) or ""
+        terms.extend(_usr.quote_segments(q, min_words=2))
+    if not terms:
+        return ""
+    terms.sort(key=len, reverse=True)
+    words = terms[0].split()
+    if len(words) > 8:
+        terms.append(" ".join(words[:6]))
+    joined, out = 0, []
+    for t in terms:
+        if joined + len(t) > 600:
+            break
+        out.append(t)
+        joined += len(t) + 2
+    return "||".join(out)
+
+
 def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                 file_key: str, opinion_text: str,
                 viewers: dict[str, str] | None = None,
@@ -3977,6 +4103,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                 link_pdfs: bool = False,
                 italic_spans: list[tuple[int, int]] | None = None,
                 quote_spans: list[tuple[int, int]] | None = None,
+                us_extracts: dict[str, dict] | None = None,
                 resume_payload: dict | None = None,
                 resume_source=None) -> str:
     """Build the self-contained HTML string."""
@@ -4004,6 +4131,11 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
     # scanner indexed; paragraph numbers are shared with the display split.
     pp_text = _preprocess_like_scanner(opinion_text)
     pp_paragraphs = _split_paragraphs(pp_text)
+    us_extracts = us_extracts or {}
+    # Citation ends, for finding the stretch of draft a citation supports
+    # (from the previous citation to this one).
+    cite_ends = sorted(c["position"] + len(c["cite_text"]) for c in citations
+                       if isinstance(c.get("position"), int))
 
     sources_meta = sources_meta or {}
     passages = passages or []
@@ -4096,23 +4228,66 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
         if url:
             url_label, url_badge, url_badge_cls, url_badge_title = \
                 _url_source_info(url)
-        # Link-only official-print PDF (jetcite official_pdf_url: LOC
-        # per-case scan or supremecourt.gov bound volume for U.S. Reports).
+        # Official-print PDF for U.S. Reports (jetcite official_pdf_url: LOC
+        # per-case scan or supremecourt.gov bound volume). With an extract
+        # (_build_us_extracts), the pane shows the case's own pages opened at
+        # the pin with the draft's quotation highlighted, and the link-out
+        # opens the full PDF at the same page.
         official_pdf = None
         pdf_url = c.get("official_pdf_url")
         if pdf_url:
-            # LOC per-case scans start at the case's first reporter page, so
-            # a page pin maps to a PDF page: page_anchor − first + 1. Chrome's
-            # viewer honors #page= in iframes; a bad guess still shows the PDF.
-            if page_anchor and "tile.loc.gov" in pdf_url:
+            ex_info = us_extracts.get(_us_authority_key(c))
+            viewer = pin_note = None
+            if ex_info:
+                ex = ex_info["extract"]
+                pg = int(page_anchor) if page_anchor else None
+                ep = ex.extract_page(pg) if pg else None
+                if pg and not ep:
+                    pin_note = (
+                        f"Page {pg} is not in this case as printed "
+                        f"(pp. {ex.first_page}\u2013{ex.last_page})."
+                        if not ex.contains(pg) else
+                        f"Page {pg} could not be identified in the official "
+                        "print (no readable page header); opened at the "
+                        "case's first page.")
+                pdf_url = ex.source_url_at(pg if ep else None)
+                if ex_info.get("viewer"):
+                    pos = c.get("position")
+                    terms = ""
+                    if isinstance(pos, int):
+                        para = next((pp for pp in pp_paragraphs
+                                     if pp["start"] <= pos < pp["end"]), None)
+                        prev = max((e for e in cite_ends if e <= pos),
+                                   default=0)
+                        terms = _draft_quote_terms(
+                            pp_text, max(prev, para["start"] if para else 0),
+                            pos)
+                    parts = []
+                    if ep or not terms:
+                        parts.append(f"page={ep or 1}")
+                    if terms:
+                        # With a page, the quotation is highlighted there
+                        # (no highlight = not on the cited page). Without
+                        # one, the viewer searches the case for it.
+                        parts.append(("hl=" if ep else "search=")
+                                     + quote(terms))
+                    viewer = ex_info["viewer"] + "#" + "&".join(parts)
+            elif page_anchor and "tile.loc.gov" in pdf_url:
+                # No extract (download failed, --local-only): LOC scans start
+                # at the case's first page, so page_anchor - first + 1.
                 m = re.search(r"\d+\s+U\.S\.\s+(\d+)", parent_norm or norm)
                 if m:
                     offset = int(page_anchor) - int(m.group(1)) + 1
                     if offset > 1:
                         pdf_url += f"#page={offset}"
             _pl, _pb, _pc, _pt = _url_source_info(pdf_url)
+            if viewer:
+                _pt = (f"{_pt} Pages {ex.first_page}\u2013{ex.last_page} of "
+                       "the official print, extracted for this review; the "
+                       "link opens the full PDF at the cited page.")
             official_pdf = {"url": pdf_url, "label": _pl, "badge": _pb,
-                            "badge_cls": _pc or "is-official", "title": _pt}
+                            "badge_cls": _pc or "is-official", "title": _pt,
+                            "viewer": viewer, "pin_note": pin_note}
         # Frameable scholarly reading copy for U.S. Const. cites (Avalon
         # Project, Yale) — the default pane; congress.gov stays the official
         # link-out. Pin/repeat entries inherit their parent's sources at scan
@@ -4821,6 +4996,11 @@ def main():
             meta["pdf_viewer"] = {"href": href, "external": base_url,
                                   "label": Path(pp).name}
 
+    # U.S. Reports: the case's official pages, extracted and embedded.
+    us_extracts = ({} if args.local_only else
+                   _build_us_extracts(citations, out,
+                                      link_pdfs=args.link_pdfs))
+
     # Download opinion PDFs and generate local PDF.js viewers for pinpoint search
     viewers = _generate_pdfjs_viewers(
         [{"url": c.get("url"), "pinpoint": c.get("pinpoint"),
@@ -4855,10 +5035,12 @@ def main():
                            facts=facts, fact_viewers=fact_viewers,
                            authorities=authorities,
                            link_pdfs=args.link_pdfs, italic_spans=italic_spans,
-                           quote_spans=quote_spans)
+                           quote_spans=quote_spans,
+                           us_extracts=us_extracts)
 
     out.write_text(html_str, encoding="utf-8")
-    n_viewers = len(viewers) + len(fact_viewers)
+    n_viewers = (len(viewers) + len(fact_viewers)
+                 + sum(1 for i in us_extracts.values() if i.get("viewer")))
     extra = f", {n_viewers} PDF viewer(s)" if n_viewers else ""
     fact_note = f", {len(facts)} factual assertion(s)" if facts else ""
     auth_note = (f", {len(authorities)} supplied authorit"

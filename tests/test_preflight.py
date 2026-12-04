@@ -74,10 +74,25 @@ REG = {"*.ndcourts.gov": "ND opinions", "www.azleg.gov": "Arizona statutes"}
 
 def test_out_of_state_hosts_skipped_unless_all(monkeypatch):
     fake_probes(monkeypatch, set())
-    hosts = [r["host"] for r in P.run(registry=REG)]
+    hosts = [r["host"] for r in P.run(registry=REG, own_hosts={})]
     assert hosts == ["ndlaw.org", "www.ndcourts.gov"]
-    hosts = [r["host"] for r in P.run(registry=REG, include_all=True)]
+    hosts = [r["host"] for r in P.run(registry=REG, own_hosts={},
+                                      include_all=True)]
     assert "www.azleg.gov" in hosts
+
+
+def test_own_hosts_read_from_usreports_module():
+    own = P.load_own_hosts()
+    assert {"www.supremecourt.gov", "tile.loc.gov"} <= set(own)
+
+
+def test_own_hosts_are_probed_and_named_in_the_warning(monkeypatch):
+    fake_probes(monkeypatch, {"www.supremecourt.gov"})
+    res = {r["host"]: r for r in P.run(
+        registry=REG, own_hosts={"www.supremecourt.gov": "U.S. Reports"})}
+    r = res["www.supremecourt.gov"]
+    assert not r["ok"] and "`www.supremecourt.gov`" in r["fix"]
+    assert "whole PDF" in r["loss"]
 
 
 def test_main_reports_each_warning_and_exits_zero(monkeypatch, capsys):
