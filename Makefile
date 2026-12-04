@@ -11,7 +11,7 @@ HIDDENTEXT_SRC := ../jetbriefcheck/skill/core/hidden_text.py
 HIDDENTEXT_DEST := skills/jetredline/hidden_text.py
 CITESTYLE_SRC := ../jetcite/reference/nd-citation-style.md
 CITESTYLE_DEST := skills/jetredline/references/nd-citation-style.md
-NDRULES_DB := $(HOME)/code/ndlaw-mcp/rules.db
+NDRULES_DB := $(firstword $(wildcard $(HOME)/code/ndlaw-dev/rules.db $(HOME)/code/ndlaw-mcp/rules.db) $(HOME)/code/ndlaw-dev/rules.db)
 NDRULES_DEST := skills/jetredline/references/nd-appellate-rules.md
 
 PLUGIN_ZIP := $(SKILL_NAME)-plugin-$(VERSION).zip

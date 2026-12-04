@@ -41,7 +41,11 @@ import sys
 from datetime import date
 from pathlib import Path
 
-DEFAULT_DB = "~/code/ndlaw-mcp/rules.db"
+# The ndlaw checkout is ~/code/ndlaw-dev; ~/code/ndlaw-mcp is its older name,
+# kept so a machine still on it is found. The first that exists wins.
+_DB_CANDIDATES = ("~/code/ndlaw-dev/rules.db", "~/code/ndlaw-mcp/rules.db")
+DEFAULT_DB = next((p for p in _DB_CANDIDATES if Path(p).expanduser().is_file()),
+                  _DB_CANDIDATES[0])
 DEFAULT_OUT = Path(__file__).resolve().parent / "references" / "nd-appellate-rules.md"
 
 BEGIN = "<!-- BEGIN GENERATED: ndlaw rules export — do not hand-edit below this line -->"

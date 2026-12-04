@@ -42,7 +42,11 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).parent
 sys.path.insert(0, str(SKILL_DIR / "lib"))
 
-DEFAULT_DB = "~/code/ndlaw-mcp/opinions.db"
+# The ndlaw checkout is ~/code/ndlaw-dev; ~/code/ndlaw-mcp is its older name,
+# kept so a machine still on it is found. The first that exists wins.
+_DB_CANDIDATES = ("~/code/ndlaw-dev/opinions.db", "~/code/ndlaw-mcp/opinions.db")
+DEFAULT_DB = next((p for p in _DB_CANDIDATES if Path(p).expanduser().is_file()),
+                  _DB_CANDIDATES[0])
 # Public ndlaw server: serves the same corpus without authentication. The
 # apex host needs its own allowlist entry -- `*.ndlaw.org` does not cover it.
 PUBLIC_URL = "https://ndlaw.org/mcp"
