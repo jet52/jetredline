@@ -144,7 +144,7 @@ def scan_opinion(text: str, sources_dir: str | Path | None = None,
     If fetch_missing is True, case citations with no text there yet are
     fetched from their web source into it.
 
-    Pin-cite short forms ("491 F.3d at 363", "Goss at 365", "Id. ¶ 14")
+    Pin-cite short forms ("512 F.3d at 363", "Harlow at 365", "Id. ¶ 14")
     appear as entries with cite_type "pin_cite", linked to their parent full
     cite via parent_normalized (None = unresolved — e.g. a digit-transposed
     volume; flagged with pin_warning for Pass 3B). Pin entries carry no text

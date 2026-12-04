@@ -75,9 +75,9 @@ class TestQuotePosition:
         assert _find_quote_position("abc the court held xyz", "court held") == 8
 
     def test_curly_quote_folding_both_directions(self):
-        text = "the court denied Gion’s motion"
-        assert _find_quote_position(text, "Gion's motion") == 17
-        assert _find_quote_position("Gion's motion", "Gion’s motion") == 0
+        text = "the court denied Quill’s motion"
+        assert _find_quote_position(text, "Quill's motion") == 17
+        assert _find_quote_position("Quill's motion", "Quill’s motion") == 0
 
     def test_absent_returns_none(self):
         assert _find_quote_position("abc", "zzz") is None
@@ -305,7 +305,7 @@ class TestViewerGeneration:
 # Page integration
 # ---------------------------------------------------------------------------
 
-OPINION = """[¶5] In October 2019, the court denied Gion’s motion.
+OPINION = """[¶5] In October 2019, the court denied Quill’s motion.
 
 [¶6] The court awarded support of $1,234 to Marek.
 """
@@ -320,7 +320,7 @@ def _facts():
     return [{
         "para": "5",
         "claim": "The court denied the motion in October 2019",
-        "draft_quote": "the court denied Gion's motion",
+        "draft_quote": "the court denied Quill's motion",
         "result": "discrepancy",
         "result_label": "Discrepancy",
         "note": "Order dated March 3, 2020.",
@@ -800,7 +800,7 @@ class TestBuildHtmlEvidence:
         facts = _ledger(tmp_path, [{
             "para": "5", "result": "Verified (enumerated 2 of 2)",
             "claim": "The court held two hearings",
-            "draft_quote": "the court denied Gion’s motion",
+            "draft_quote": "the court denied Quill’s motion",
             "evidence": {"kind": "count", "expected": 2, "unit": "hearing",
                          "rows": _hearing_rows(2)}}])
         return _build_html("t", CITES, _split_paragraphs(OPINION), "k",

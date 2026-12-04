@@ -4,12 +4,12 @@ Captures the short forms the full-cite matchers deliberately refuse to match
 (so they can't truncate — see TODO.md "Federal/Regional reporter citations
 split on the volume 'd' suffix"):
 
-  Shape 1 — reporter pin:        491 F.3d at 363; 409 So. 3d at 188;
+  Shape 1 — reporter pin:        512 F.3d at 363; 387 So. 3d at 188;
                                  2024 ND 156 at ¶ 12
-  Shape 2 — name + reporter pin: Goss, 491 F.3d at 363 (the reporter pattern
+  Shape 2 — name + reporter pin: Harlow, 512 F.3d at 363 (the reporter pattern
                                  matches; the name comes from
                                  casename.extract_antecedent_name in scanner)
-  Shape 3 — bare-name pin:       Goss at 363; Niemeyer, ¶ 12
+  Shape 3 — bare-name pin:       Harlow at 363; Whitcomb, ¶ 12
   Id. forms:                     Id.; Id. at 363; id. ¶ 14; *Id.* at 5
   Rule pins:                     Rule 60(b) (bare — attributed to a rule
                                  set by the marker ladder in scanner)
@@ -34,7 +34,7 @@ _PARA = r"¶¶?\s*(\d+(?:\s*[-–]\s*\d+)?)"
 
 # Shape 1 — reporter pins. Every pattern requires a reporter token before
 # "at", so prose like "argued at 363" cannot anchor, and a full cite like
-# "491 F.3d 355" (bare page, no "at") cannot match.
+# "512 F.3d 210" (bare page, no "at") cannot match.
 _FED_PIN = re.compile(r"\b(\d+)\s+F\.\s?(2d|3d|4th)\s+at\s+" + _PAGE)
 _F_SUPP_PIN = re.compile(r"\b(\d+)\s+F\.\s?Supp\.(?:\s?(2d|3d))?\s+at\s+" + _PAGE)
 _US_PIN = re.compile(r"\b(\d+)\s+U\.\s?S\.\s+at\s+" + _PAGE)
@@ -254,7 +254,7 @@ class PinCiteMatcher(BaseMatcher):
                 name = m.group(1)
                 words = name.split()
                 if len(words) == 2 and words[0].lower().rstrip(".,") in _SIGNALS:
-                    name = words[1]  # "See Goss at 363" → "Goss"
+                    name = words[1]  # "See Harlow at 363" → "Harlow"
                 if not _name_ok(name):
                     continue
                 kwargs = {"pin_page": m.group(2)} if group_kind == "page" \

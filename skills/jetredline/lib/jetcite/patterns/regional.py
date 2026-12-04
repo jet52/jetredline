@@ -20,8 +20,8 @@ def _add(pattern: str, reporter_template: str, has_edition: bool = True):
 # Regional reporters with editions (series suffix is mandatory; the first
 # series is handled by the separate patterns below with negative lookahead).
 # Making the series mandatory prevents the regex engine from backtracking on
-# inputs like "491 F.3d at 363" or "409 So. 3d at 188" and producing a
-# truncated phantom citation ("491 F. 3", "409 So. 3").
+# inputs like "512 F.3d at 363" or "387 So. 3d at 188" and producing a
+# truncated phantom citation ("512 F. 3", "387 So. 3").
 # Two-letter abbreviations tolerate an internal space/newline ("N. W. 2d"):
 # West's bound-volume house style prints them spaced; normalized output stays
 # compact.

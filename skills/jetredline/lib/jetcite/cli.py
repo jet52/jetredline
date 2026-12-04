@@ -105,7 +105,7 @@ def main(ctx):
 @click.option("--fetch", "do_fetch", is_flag=True,
               help="Fetch the text of the cited authority from its online source and print it.")
 @click.option("--pin-cites", "pin_cites", is_flag=True,
-              help="Include Bluebook pin-cite short forms (e.g. '491 F.3d at 363', 'Id. ¶ 14') linked to their parent cites (scan mode only).")
+              help="Include Bluebook pin-cite short forms (e.g. '512 F.3d at 363', 'Id. ¶ 14') linked to their parent cites (scan mode only).")
 @click.option("--occurrences", "occurrences", is_flag=True,
               help="Include repeat full-form case cites (second and later appearances) linked to their first occurrence (scan mode only).")
 @click.option("--prefer", "prefer", type=click.Choice(["official", "ndlaw"]),

@@ -476,12 +476,12 @@ class TestPassages:
     def test_passage_attached_by_page(self, sample_opinion):
         from cite_review import _build_html, _split_paragraphs
         entries = [{
-            "cite_text": "491 F.3d at 363", "cite_type": "pin_cite",
-            "normalized": "491 F.3d at 363",
-            "parent_normalized": "491 F.3d 355",
+            "cite_text": "512 F.3d at 363", "cite_type": "pin_cite",
+            "normalized": "512 F.3d at 363",
+            "parent_normalized": "512 F.3d 210",
             "pin_page": "363", "url": None,
         }]
-        passages = [{"cite": "491 F.3d 355", "page": "363",
+        passages = [{"cite": "512 F.3d 210", "page": "363",
                      "text": "The exact passage."}]
         paras = _split_paragraphs(sample_opinion)
         html_str = _build_html("t", entries, paras, "k", sample_opinion,

@@ -43,7 +43,7 @@ AUTHORITY_TYPES = frozenset({
     "statute", "statute_chapter", "regulation", "constitution", "court_rule",
 })
 
-# Pin-cite short forms ("491 F.3d at 363", "Id. ¶ 14"). Deliberately NOT in
+# Pin-cite short forms ("512 F.3d at 363", "Id. ¶ 14"). Deliberately NOT in
 # CASE_TYPES: a consumer loop that fetches each cited case must skip pins,
 # which inherit the parent's sources.
 PIN_CITE_TYPE = "pin_cite"

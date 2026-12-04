@@ -25,7 +25,7 @@ _REP = r'(?:\s*Rep\.)?'
 # U.S. Reports: 505 U.S. 377 (also West's spaced "260 U. S. 22")
 _US_REPORTS = re.compile(r'(\d+)\s+U\.\s?S\.' + _REP + r'\s+(\d+)')
 
-# Federal Reporter, modern series (mandatory): 491 F.3d 355, 731 F.2d 909, 12 F.4th 100
+# Federal Reporter, modern series (mandatory): 512 F.3d 210, 644 F.2d 120, 12 F.4th 100
 _FEDERAL = re.compile(r'(\d+)\s+F\.\s?(2d|3d|4th)\s+(\d+)')
 
 # Federal Reporter, first series (1880-1924): 200 F. 100, archaic "82 Fed. Rep.

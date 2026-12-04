@@ -34,7 +34,7 @@ def _pins(entries):
 
 class TestPinCiteEntries:
     def test_pins_present_by_default(self, entries):
-        # 4 valid short forms + 1 planted defect (419 F.3d at 368)
+        # 4 valid short forms + 1 planted defect (521 F.3d at 368)
         assert len(_pins(entries)) == 5
 
     def test_opt_out_restores_legacy_output(self, opinion_text, tmp_path):
@@ -47,17 +47,17 @@ class TestPinCiteEntries:
         assert [e["normalized"] for e in fulls] == [e["normalized"] for e in legacy]
 
     def test_reporter_pin_resolves_to_parent(self, entries):
-        pin = next(e for e in _pins(entries) if e["normalized"] == "491 F.3d at 363")
-        assert pin["parent_normalized"] == "491 F.3d 355"
+        pin = next(e for e in _pins(entries) if e["normalized"] == "512 F.3d at 363")
+        assert pin["parent_normalized"] == "512 F.3d 210"
         assert pin["pin_page"] == "363"
         assert "pin_warning" not in pin
         assert "parent_local_exists" in pin
 
     def test_name_pins_resolve(self, entries):
-        goss = next(e for e in _pins(entries) if e["normalized"] == "Goss at 365")
-        assert goss["parent_normalized"] == "491 F.3d 355"
-        niemeyer = next(e for e in _pins(entries) if e["normalized"] == "Niemeyer, ¶ 12")
-        assert niemeyer["parent_normalized"] in ("2024 ND 907", "9 N.W.3d 100")
+        harlow = next(e for e in _pins(entries) if e["normalized"] == "Harlow at 365")
+        assert harlow["parent_normalized"] == "512 F.3d 210"
+        whitcomb = next(e for e in _pins(entries) if e["normalized"] == "Whitcomb, ¶ 12")
+        assert whitcomb["parent_normalized"] in ("2024 ND 907", "9 N.W.3d 100")
 
     def test_id_resolves_transitively(self, entries):
         id_pin = next(e for e in _pins(entries) if e["normalized"] == "Id. ¶ 15")
@@ -65,12 +65,12 @@ class TestPinCiteEntries:
         assert id_pin["pin_paragraph"] == "15"
 
     def test_transposed_volume_flagged(self, entries):
-        """The planted defect: 'Goss, 419 F.3d at 368' (Goss is volume 491)."""
-        bad = next(e for e in _pins(entries) if e["normalized"] == "419 F.3d at 368")
+        """The planted defect: 'Harlow, 521 F.3d at 368' (Harlow is volume 512)."""
+        bad = next(e for e in _pins(entries) if e["normalized"] == "521 F.3d at 368")
         assert bad["parent_normalized"] is None
         assert "pin_warning" in bad
         # The short-form case name survives for Pass 3B to suggest a correction
-        assert bad["antecedent_name"] == "Goss"
+        assert bad["antecedent_name"] == "Harlow"
 
     def test_prose_decoys_not_parsed(self, entries):
         assert not any("Main" in e["cite_text"] for e in entries)

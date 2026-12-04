@@ -228,8 +228,8 @@ def _name_keys(name: str) -> set[str]:
 
     Keys: the whole name, then for each party (either side of " v. ") the
     party itself plus its first and last words when they are plausible
-    surnames (≥3 chars). "Goss Int'l Corp. v. Man Roland" answers to
-    "goss"; the second party matters for criminal captions — the Bluebook
+    surnames (≥3 chars). "Harlow Mills, Inc. v. Brandt Werke" answers to
+    "harlow"; the second party matters for criminal captions — the Bluebook
     short form of "State v. Gonzalez" is "Gonzalez" — and individual
     parties shorten to the surname, i.e. the last word ("LaNora R.
     Himmerick" → "himmerick"). False-positive control stays on the pin
@@ -722,7 +722,7 @@ def _resolve_pin_cites(
                 vr = (pin.components["volume"], pin.components["reporter"])
                 parent = nearest_preceding(by_vol_rep.get(vr, []), start)
             # Shape 2: pick up the short-form case name preceding the pin
-            # ("Goss, 491 F.3d at 363") — diagnostic, not used for linking.
+            # ("Harlow, 512 F.3d at 363") — diagnostic, not used for linking.
             name = extract_antecedent_name(text, start)
             if name and len(name.split()) <= 2:
                 pin.antecedent_name = name
@@ -896,8 +896,8 @@ def scan_text(
     If resolve is True (default), resolves ndcourts.gov search URLs to
     direct opinion PDF URLs via HTTP.
 
-    If include_pin_cites is True, Bluebook short forms ("491 F.3d at 363",
-    "Goss at 363", "Id. ¶ 14", bare "Rule 60(b)") are returned as
+    If include_pin_cites is True, Bluebook short forms ("512 F.3d at 363",
+    "Harlow at 363", "Id. ¶ 14", bare "Rule 60(b)") are returned as
     additional entries with
     ``is_pin_cite=True``, linked to their parent full cite via
     ``parent_normalized`` (None when unresolved) and inheriting the parent's
