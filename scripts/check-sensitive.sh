@@ -1,32 +1,44 @@
 #!/usr/bin/env bash
 # check-sensitive.sh — scan pushed commits for likely confidential ND-court data.
-# Invoked by .githooks/pre-push; bypass with `git push --no-verify`.
+# Invoked by .githooks/pre-push in each jet52 repo, and by the machine-wide
+# pre-push hook (~/.config/git/hooks) for repos that carry no check of their
+# own. Bypass once with `git push --no-verify`; run by hand with
+#   check-sensitive.sh --range A..B
+#
+# One file, kept identical everywhere it is installed (the jet52 repos and
+# ~/.config/git/hooks). ndlaw carries its own variant: its corpus is published
+# opinions, so it skips docket numbers but runs checks 6 and 7 below.
 #
 # Two kinds of text are scanned for every pushed commit: the lines it adds,
-# and its commit message. Messages matter as much as code: of four matters
-# this repo once named before their opinions were released, three were named
-# in commit messages (a party name followed by "session" or "redline"), which
-# an added-lines-only scan never read.
+# and its commit message. Messages matter as much as code: of the matters the
+# jet52 repos once named before their opinions were filed, most were named in
+# commit messages (a party name followed by "session" or "redline"), which an
+# added-lines-only scan never read.
 #
-# Checks:
+# Checks (1-4 run on added lines and messages):
 #   1. ND Supreme Court docket numbers (20000000-20269999)
 #   2. ND district-court docket numbers (NN-YYYY-XX-NNNNN)
-#   3. Confidential-case captions (adoption, TPR, juvenile initials)
-#   4. Binary documents being added (.pdf, .docx, ...)
-#   5. Matters on this machine: docket numbers and party names read, at push
+#   3. Confidential-case captions (adoption, TPR, juvenile initials); a
+#      caption whose own citation is a pre-2017 opinion is published and
+#      passes (JT 2026-11-28)
+#   4. Credentials (GitHub, Anthropic/OpenAI, AWS, Slack, private keys,
+#      Cloudflare tokens)
+#   5. Binary documents being added (.pdf, .docx, ...)
+#   6. Matters on this machine: docket numbers and party names read, at push
 #      time, from the case folders (default ~/Work). The list is built fresh
 #      on every push and never written into the repo. A matter whose docket
 #      has an opinion in the local ndlaw corpus is released and is skipped.
-#   6. Commit messages only: a name joined to work-product words ("Smith
-#      redline", "Jones session", "Doe draft"), and any case caption
-#      that is not a released ND opinion in the local corpus or a stock
-#      placeholder (Smith v. Jones, Doe v. Roe).
+#   7. Commit messages only: a name joined to work-product words ("Smith
+#      redline", "Jones session", "Doe draft"), and any case caption that is
+#      not a released ND opinion in the local corpus or a stock placeholder.
 #
 # Local configuration (never committed), in ~/.config/jet-sensitive/:
 #   case-dirs   one directory per line to read matters from (default ~/Work;
 #               JET_CASE_DIRS, colon-separated, adds more)
 #   terms.txt   extra literal terms to block, one per line
-#   ignore.txt  terms or captions never to flag, one per line
+#   ignore.txt  terms or captions checks 6-7 never flag, one per line
+# Repo exemptions for every check: one regex per line in .sensitive-check-allow
+# (blank lines and # comments ignored).
 # The ndlaw corpus is found at $NDLAW_DB, ~/code/ndlaw-dev/opinions.db, or
 # ~/code/ndlaw-mcp/opinions.db. Without it, every local matter is treated as
 # unreleased and every caption in a message is flagged.
@@ -36,24 +48,23 @@ set -euo pipefail
 ZERO="0000000000000000000000000000000000000000"
 errors=0
 
+TMPD=$(mktemp -d)
+trap 'rm -rf "$TMPD"' EXIT
+
 # Placeholders used in our own docs; do not flag.
 PLACEHOLDER_DOCKETS='20990001|20990002|20990003|20990004|20000000|12345678|99999999'
 PLACEHOLDER_DC='00-0000-CV-00000'
 
-# Allow repo-local additions: one literal regex per line in .sensitive-check-allow
+# Repo-local exemptions: one regex per line in .sensitive-check-allow
+# (blank lines and # comments ignored — an empty alternative would match everything).
 ALLOW_FILE=".sensitive-check-allow"
 allow_grep() {
-  if [ -f "$ALLOW_FILE" ]; then
-    grep -vE "$(paste -sd '|' "$ALLOW_FILE")" || true
-  else
-    cat
-  fi
+  local pat=""
+  [ -f "$ALLOW_FILE" ] && pat="$(grep -v '^#' "$ALLOW_FILE" | grep -v '^[[:space:]]*$' | paste -sd '|' - || true)"
+  if [ -n "$pat" ]; then grep -vE "$pat" || true; else cat; fi
 }
 
-TMPD=$(mktemp -d)
-trap 'rm -rf "$TMPD"' EXIT
-
-# Checks 5 and 6. Python (stdlib only) for the folder walk, the corpus
+# Checks 6 and 7. Python (stdlib only) for the folder walk, the corpus
 # lookups and the caption parsing; reads the scanned text from argv[1]
 # (added lines) and argv[2] (commit messages), prints one finding per line.
 read -r -d '' MATTER_CHECK <<'PY' || true
@@ -174,7 +185,7 @@ for label, rx in terms:
     for src, text in (("added line", added), ("commit message", messages)):
         for line in text.splitlines():
             if rx.search(line):
-                findings.append(f"5|{label} in {src}: {line.strip()[:120]}")
+                findings.append(f"6|{label} in {src}: {line.strip()[:120]}")
                 break
 
 # 6a. Work-product phrasing in a message: a name and a word for chambers work.
@@ -189,7 +200,7 @@ for line in messages.splitlines():
     for m in WORK.finditer(line):
         if m.group(2) in TOOLS or m.group(1) in ignore:
             continue
-        findings.append(f"6|matter named with work product ({m.group(0)!r}) in "
+        findings.append(f"7|matter named with work product ({m.group(0)!r}) in "
                         f"commit message: {line.strip()[:120]}")
 
 # 6b. A caption in a message that is not a released ND opinion.
@@ -216,7 +227,7 @@ for line in messages.splitlines():
             continue
         seen.add(cap)
         if not released_caption(m.group(1), m.group(2)):
-            findings.append(f"6|caption not found as a released ND opinion "
+            findings.append(f"7|caption not found as a released ND opinion "
                             f"({cap}) in commit message: {line.strip()[:120]}")
 
 if not db:
@@ -227,30 +238,29 @@ PY
 
 # Arguments are git-log revision arguments, passed separately: a new ref is
 # scanned as `<sha> --not --remotes`, which git rejects if quoted as one word.
-# That is how every new branch and tag once went unscanned — git log failed,
-# its error was discarded, and an empty diff passed. A git failure now fails
-# the push instead.
+# A git failure fails the push rather than passing an empty diff. Two files
+# are left out of the diff: the allow file (it is the rulebook, so every
+# pattern it lists reads as a hit against its own rules) and this script
+# (its comments and patterns quote what it looks for).
 scan_range() {
-  local log msgs
-  if ! log=$(git log --format='' -p "$@" -- . ":(exclude)$ALLOW_FILE" 2>&1); then
+  local log
+  if ! log=$(git log --format='' -p "$@" -- . ":(exclude)$ALLOW_FILE" \
+               ":(exclude)scripts/check-sensitive.sh" 2>&1); then
     echo "[pre-push] could not read the commits being pushed ($*):"
     echo "$log" | sed 's/^/  /'
     errors=$((errors+1))
     return
   fi
+
+  local msgs
   if ! msgs=$(git log --format='%B' "$@" 2>&1); then
     echo "[pre-push] could not read the commit messages being pushed ($*):"
     echo "$msgs" | sed 's/^/  /'
     errors=$((errors+1))
     return
   fi
-
-  # Added lines only (diff +...), excluding the allow file itself: it is the
-  # rulebook, so every pattern it lists reads as a hit against its own rules
-  # and a new exemption can never be pushed. Commit messages are scanned
-  # alongside them for checks 1-3.
   local added scanned
-  added=$(echo "$log" | grep -E '^\+' || true)
+  added=$(echo "$log" | grep -aE '^\+' || true)
   scanned=$(printf '%s\n%s\n' "$added" "$msgs")
 
   # 1. ND Supreme Court docket 2000-2026 series
@@ -280,18 +290,51 @@ scan_range() {
   fi
 
   # 3. Confidential-case captions
+  # Matched per caption, not per line, so a long generated list is judged by
+  # each caption in it. The lead words are case-insensitive but the initials
+  # must be capitals: 'adoption of the Constitution' is not 'Adoption of ABC'
+  # (a case-blind [A-Z]{2,5} matched 'the'). A caption whose own citation --
+  # the first one after it, before the next ';' or line end -- is an opinion
+  # issued before 2017 is published and not sensitive (JT 2026-11-28): a
+  # neutral cite '2009 ND 177' / '2014 ND App 3', a '(N.D. 1994)'
+  # parenthetical, or an N.D. Reports / first-series N.W. cite. Hits print
+  # as excerpts, since a matching line can run to kilobytes.
   local cap_hits
   cap_hits=$(echo "$scanned" \
-    | grep -iE 'Adoption[- ]of[- ][A-Z]{2,5}\b|\bIn re [A-Z]{2,5}\b|Interest of [A-Z]\.|Termination[- ]of[- ]Parental' \
     | grep -vE 'Example|Sample|Placeholder' \
-    | allow_grep | head -5 || true)
+    | allow_grep \
+    | perl -ne '
+        while (/((?i:adoption)[- ]of[- ](?:(?:[A-Z]\.){1,5}|[A-Z]{2,5}\b)|\b(?i:in re) (?:(?:[A-Z]\.){2,5}|[A-Z]{2,5}\b)|(?i:interest) of [A-Z]\.|(?i:termination[- ]of[- ]parental))/g) {
+          my ($cap, $at) = ($1, $-[1]);
+          my $tail = substr($_, $at, 300);
+          $tail =~ s/[;\n].*//s;
+          my $old = 0;
+          if ($tail =~ /\b((?:18|19|20)\d\d) ND(?: App)? \d+/)          { $old = $1 < 2017 }
+          elsif ($tail =~ /\(N\.\s?D\.(?:\s?Ct\.\s?App\.)?\s*((?:18|19|20)\d\d)\)/) { $old = $1 < 2017 }
+          elsif ($tail =~ /\b\d+ N\.\s?D\. \d+|\b\d+ N\.\s?W\. \d+/)  { $old = 1 }
+          next if $old;
+          my $ex = substr($_, $at, 100); $ex =~ s/\s+$//;
+          print "$ex\n";
+        }' \
+    | head -5 || true)
   if [ -n "$cap_hits" ]; then
     echo "[pre-push] possible confidential-case caption(s):"
     echo "$cap_hits" | sed 's/^/  /'
     errors=$((errors+1))
   fi
 
-  # 4. Binary documents being added
+  # 4. Credentials
+  local cred_hits
+  cred_hits=$(echo "$scanned" \
+    | grep -oE 'ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(cloudflare|cf)[-_]?token[[:space:]]*[:=][[:space:]]*[A-Za-z0-9_-]{16,}' \
+    | allow_grep | sort -u | head -10 || true)
+  if [ -n "$cred_hits" ]; then
+    echo "[pre-push] possible credential(s):"
+    echo "$cred_hits" | cut -c1-12 | sed 's/^/  /; s/$/…/'
+    errors=$((errors+1))
+  fi
+
+  # 5. Binary documents being added
   local bins
   bins=$(git log --format='' --diff-filter=A --name-only "$@" \
     | grep -iE '\.(pdf|docx|doc|rtf|xlsx|pptx)$' \
@@ -302,15 +345,15 @@ scan_range() {
     errors=$((errors+1))
   fi
 
-  # 5-6. Matters on this machine; matter references in commit messages.
+  # 6-7. Matters on this machine; matter references in commit messages.
   printf '%s\n' "$added" > "$TMPD/added"
   printf '%s\n' "$msgs" > "$TMPD/msgs"
-  local matter_out
   if ! command -v python3 >/dev/null 2>&1; then
     echo "[pre-push] python3 not found: local-matter and commit-message checks did not run."
     errors=$((errors+1))
     return
   fi
+  local matter_out
   if ! matter_out=$(python3 -c "$MATTER_CHECK" "$TMPD/added" "$TMPD/msgs" 2>&1); then
     echo "[pre-push] local-matter check failed to run:"
     echo "$matter_out" | sed 's/^/  /'
@@ -318,7 +361,7 @@ scan_range() {
     return
   fi
   local hits notes
-  hits=$(echo "$matter_out" | grep -E '^[56]\|' | cut -d'|' -f2- | allow_grep || true)
+  hits=$(echo "$matter_out" | grep -E '^[67]\|' | cut -d'|' -f2- | allow_grep || true)
   notes=$(echo "$matter_out" | grep -E '^note\|' | cut -d'|' -f2- || true)
   [ -n "$notes" ] && echo "$notes" | sed 's/^/[pre-push] note: /'
   if [ -n "$hits" ]; then
@@ -328,20 +371,25 @@ scan_range() {
   fi
 }
 
-while read -r local_ref local_sha remote_ref remote_sha; do
-  [ "$local_sha" = "$ZERO" ] && continue  # branch deletion
-  if [ "$remote_sha" = "$ZERO" ]; then
-    # New branch or tag: scan local commits not reachable from any existing remote
-    scan_range "$local_sha" --not --remotes
-  else
-    scan_range "$remote_sha..$local_sha"
-  fi
-done
+if [ "${1:-}" = "--range" ]; then
+  scan_range "$2"
+else
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "${local_sha:-}" ] || continue
+    [ "$local_sha" = "$ZERO" ] && continue  # branch deletion
+    if [ "$remote_sha" = "$ZERO" ]; then
+      scan_range "$local_sha" --not --remotes
+    else
+      scan_range "$remote_sha..$local_sha"
+    fi
+  done
+fi
 
 if [ $errors -gt 0 ]; then
   echo
   echo "[pre-push] $errors sensitive-content check(s) failed."
-  echo "[pre-push] Review above. A false positive: add it to ~/.config/jet-sensitive/ignore.txt"
-  echo "[pre-push] (local) or .sensitive-check-allow (repo), or bypass once with: git push --no-verify"
+  echo "[pre-push] Review above. A known-safe pattern: add it to $ALLOW_FILE (repo) or, for"
+  echo "[pre-push] checks 6-7, ~/.config/jet-sensitive/ignore.txt (local). Bypass once: git push --no-verify"
   exit 1
 fi
+exit 0
