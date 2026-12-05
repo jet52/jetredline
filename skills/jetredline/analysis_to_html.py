@@ -14,6 +14,8 @@ What it adds over a generic markdown viewer:
     header names* rather than section titles (headings drift, column names
     do not), colorblind-safe and never color-alone;
   - per-table filtering and a "problems only" toggle;
+  - every citation as a link: North Dakota authority to ndlaw.org, anything
+    else to its official source (see ``CiteLinker``);
   - a print stylesheet, so print-to-PDF produces a clean chambers document.
 
 Markdown is the source of truth; this is a terminal render step.  Run it
@@ -21,15 +23,18 @@ Markdown is the source of truth; this is a terminal render step.  Run it
 token table will be missing from the page.
 
 Usage:
-    python3 analysis_to_html.py <stem>-ANALYSIS.md [-o out.html]
-                                [--cite-review PATH] [--title TEXT] [--check]
+    $VENV_PYTHON analysis_to_html.py <stem>-ANALYSIS.md [-o out.html]
+                                     [--cite-review PATH] [--title TEXT] [--check]
 
 Writes ``<stem>-ANALYSIS.html`` beside the input unless ``-o`` says otherwise.
 ``--check`` additionally verifies that every non-blank source line's text
 survived into the page and fails (exit 3) if any did not.
 
-Standard library only — no third-party dependency, no network, and the output
-is a single self-contained file.
+The renderer itself is standard library only, makes no network request, and
+writes a single self-contained file.  Citation links come from the bundled
+jetcite, whose imports need the skill's venv: run this with ``$VENV_PYTHON``.
+Under an interpreter that cannot import jetcite the page still renders, with
+its citations unlinked and a warning on stderr.
 """
 
 import argparse
@@ -38,6 +43,7 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
+from urllib.parse import quote
 
 # ---------------------------------------------------------------------------
 # Inline markdown
@@ -79,32 +85,74 @@ def _emphasis(escaped: str) -> str:
     return _ITALIC_RE.sub(r"<em>\1</em>", out)
 
 
-def render_inline(text: str) -> str:
+_STARS_RE = re.compile(r"(\*+)")
+
+
+def render_inline(text: str, linker: "CiteLinker | None" = None,
+                  antecedent: str | None = None) -> str:
     """Render one line of inline markdown to HTML.
 
     Code spans and links are stashed behind sentinels before the emphasis
     pass, so ``**`Id. At`**`` bolds correctly and a URL containing "*" can't
     be mangled into <em>.
+
+    With a ``linker``, every citation it finds outside a code span or an
+    existing link becomes a link too; ``antecedent`` is passed through to
+    ``CiteLinker.spans``.
     """
     stash: list[str] = []
 
-    def _stash(m: re.Match) -> str:
-        tok = m.group(0)
-        if tok.startswith("`"):
-            rendered = "<code>" + html.escape(tok[1:-1]) + "</code>"
-        else:
-            lm = _LINK_RE.fullmatch(tok)
-            label = _emphasis(html.escape(lm.group(1)))
-            url = _safe_url(lm.group(2))
-            rendered = (
-                f'<a href="{html.escape(url, quote=True)}" rel="noopener">'
-                f"{label}</a>" if url else label)
+    def _put(rendered: str) -> str:
         stash.append(rendered)
         return f"\x00{len(stash) - 1}\x00"
 
-    staged = _TOKEN_RE.sub(_stash, text)
-    out = _emphasis(html.escape(staged))
+    def _token(tok: str) -> str:
+        if tok.startswith("`"):
+            return _put("<code>" + html.escape(tok[1:-1]) + "</code>")
+        lm = _LINK_RE.fullmatch(tok)
+        label = _emphasis(html.escape(lm.group(1)))
+        url = _safe_url(lm.group(2))
+        return _put(
+            f'<a href="{html.escape(url, quote=True)}" rel="noopener">'
+            f"{label}</a>" if url else label)
+
+    def _cite(raw: str, url: str) -> str:
+        # Emphasis markers inside the citation ("*Id.* ¶ 18") stay in the
+        # staged text, where the emphasis pass pairs them as it would have;
+        # the text between them is what gets wrapped.
+        attrs = (f'class="cite" href="{html.escape(url, quote=True)}" '
+                 f'rel="noopener" title="{html.escape(_host(url), quote=True)}"')
+        return "".join(
+            part if i % 2 or not part.strip()
+            else _put(f"<a {attrs}>{html.escape(part)}</a>")
+            for i, part in enumerate(_STARS_RE.split(raw)))
+
+    spans = [(m.start(), m.end(), None) for m in _TOKEN_RE.finditer(text)]
+    if linker is not None:
+        tokens = list(spans)
+        for start, end, url in linker.spans(text, antecedent):
+            if not any(start < te and ts < end for ts, te, _ in tokens):
+                spans.append((start, end, url))
+                linker.record(url)
+        spans.sort()
+
+    pieces: list[str] = []
+    cur = 0
+    for start, end, url in spans:
+        pieces.append(text[cur:start])
+        seg = text[start:end]
+        pieces.append(_token(seg) if url is None else _cite(seg, url))
+        cur = end
+    pieces.append(text[cur:])
+
+    out = _emphasis(html.escape("".join(pieces)))
     return re.sub(r"\x00(\d+)\x00", lambda m: stash[int(m.group(1))], out)
+
+
+def _host(url: str) -> str:
+    """The site a link opens, for its tooltip: 'ndlaw.org'."""
+    m = re.match(r"https?://(?:www\.)?([^/?#]+)", url)
+    return m.group(1) if m else url
 
 
 def _plain(text: str) -> str:
@@ -112,6 +160,199 @@ def _plain(text: str) -> str:
     t = _LINK_RE.sub(r"\1", text)
     t = t.replace("`", "").replace("**", "").replace("*", "")
     return t.strip()
+
+
+# ---------------------------------------------------------------------------
+# Citation links
+# ---------------------------------------------------------------------------
+
+_NDLAW = "https://ndlaw.org/cite/"
+# A reporter short form with no antecedent beside it ("510 N.W.2d at 616") is
+# matched to a full citation in the same volume only when the pinned page
+# falls within this many pages of that opinion's first page.
+_MAX_OPINION_PAGES = 150
+_PAGE_PIN_RE = re.compile(r"(?:at\s+)?(\d+(?:\s*[-–]\s*\d+)?)")
+_ID_RE = re.compile(r"\b[Ii]d\.")
+
+
+def _load_jetcite():
+    """The bundled jetcite's ``scan_text``; ImportError when it (or one of
+    its dependencies) is not importable under this interpreter."""
+    lib = Path(__file__).resolve().parent / "lib"
+    if lib.is_dir() and str(lib) not in sys.path:
+        sys.path.insert(0, str(lib))
+    from jetcite import scan_text
+    return scan_text
+
+
+def _with_page(ndlaw_url: str, pin: str | None) -> str:
+    """An ndlaw.org authority link carried to a page pinpoint, in the
+    resolver's own grammar: '.../510 N.W.2d 612' + '616' or 'at 616'."""
+    m = _PAGE_PIN_RE.fullmatch((pin or "").strip())
+    if not m:
+        return ndlaw_url
+    return ndlaw_url + quote(", " + re.sub(r"\s+", "", m.group(1)), safe=",")
+
+
+class CiteLinker:
+    """Finds the citations in a run of report text and the link each opens.
+
+    North Dakota opinions, N.D.C.C., N.D.A.C., and court rules open at
+    ndlaw.org.  The N.D. Constitution, session laws, and every other
+    jurisdiction's authority open at the official source jetcite names for
+    them (its ``prefer="ndlaw"`` rule).  Nothing is fetched: a link is built
+    from the citation's text alone, so a miscited authority gets a link that
+    leads nowhere or to the wrong page, exactly as the citation does.
+
+    Each paragraph, list item, and table cell is scanned on its own, so a
+    short form resolves only against a full citation in the same run of text.
+    The report's order is not the draft's, and an "Id." resolved against the
+    row above it would be a guess; one with no antecedent beside it is left
+    unlinked.  Three things reach past the run of text, because they are
+    facts about an authority and not about reading order:
+
+      - a North Western Reporter cite shown anywhere in the report to be a
+        North Dakota opinion (a parallel ND cite, a "(N.D. 1994)"
+        parenthetical) links to ndlaw.org everywhere;
+      - a reporter short form standing alone ("510 N.W.2d at 616") links to
+        the full citation in the report whose volume it names and whose
+        pages it falls in;
+      - a short form in a table's Citation column resolves against the
+        authority its own row names in the Source Link column.
+    """
+
+    def __init__(self, md_text: str, scan=None):
+        self._scan = scan or _load_jetcite()
+        self.linked = 0          # citations rendered as links
+        self.ndlaw = 0           # ... of which to ndlaw.org
+        self.unlinked = 0        # citations recognized but left as text
+        self.errors = 0          # scans that raised
+        self._cache: dict[tuple[str, str | None],
+                          tuple[list[tuple[int, int, str]], int]] = {}
+        # The link naming each full citation's authority (no pinpoint).
+        self._authority: dict[str, str] = {}
+        for c in self._run(md_text):
+            if c.is_pin_cite:
+                continue
+            url = self._authority_url(c)
+            if url and (c.normalized not in self._authority
+                        or url.startswith(_NDLAW)):
+                self._authority[c.normalized] = url
+
+    def _run(self, text: str) -> list:
+        try:
+            return self._scan(text, resolve=False, include_pin_cites=True,
+                              include_occurrences=True, prefer="ndlaw")
+        except Exception:
+            # The renderer never drops content; a scanner fault costs the
+            # links in one run of text and is reported, not raised.
+            self.errors += 1
+            return []
+
+    @staticmethod
+    def _authority_url(c) -> str | None:
+        url = c.link_url
+        if url and url.startswith(_NDLAW):
+            return next((s.url for s in c.sources if s.name == "ndlaw"), url)
+        return url
+
+    def _orphan_pin(self, c) -> str | None:
+        """The link for a short form with no antecedent in its own text."""
+        comp = c.components or {}
+        m = re.match(r"\d+", c.pin_page or "")
+        if comp.get("shape") != "reporter_pin" or not m:
+            return None
+        page = int(m.group(0))
+        prefix = f"{comp.get('volume')} {comp.get('reporter')} "
+        best: tuple[int, str] | None = None
+        for norm, url in self._authority.items():
+            first = norm[len(prefix):]
+            if not (norm.startswith(prefix) and first.isdigit()):
+                continue
+            first_page = int(first)
+            if (first_page <= page <= first_page + _MAX_OPINION_PAGES
+                    and (best is None or first_page > best[0])):
+                best = (first_page, url)
+        if best is None:
+            return None
+        url = best[1]
+        return _with_page(url, c.pin_page) if url.startswith(_NDLAW) else url
+
+    def _url(self, c) -> str | None:
+        if c.is_pin_cite and c.parent_normalized is None:
+            return self._orphan_pin(c)
+        url = c.link_url
+        if url and not url.startswith(_NDLAW):
+            known = self._authority.get(c.parent_normalized or c.normalized, "")
+            if known.startswith(_NDLAW):
+                return _with_page(
+                    known, c.pin_page if c.is_pin_cite else c.pinpoint)
+        if not url or not url.lower().startswith(("http://", "https://")):
+            return None
+        return url
+
+    def _resolve(self, text: str, offset: int = 0
+                 ) -> tuple[list[tuple[int, int, str]], int]:
+        """The links for the citations of ``text[offset:]``, positions counted
+        from ``offset``, and how many citations there got none."""
+        out: list[tuple[int, int, str]] = []
+        missed, cur = 0, offset
+        for c in sorted(self._run(text), key=lambda c: c.position):
+            raw = c.raw_text
+            if not raw:
+                continue
+            # Positions index jetcite's preprocessed text, which is this text
+            # unless it carried page furniture; find the citation again when
+            # they disagree.
+            start = c.position
+            if text[start:start + len(raw)] != raw:
+                start = text.find(raw, cur)
+            if start < cur:
+                continue
+            url = self._url(c)
+            if url is None:
+                missed += 1
+                continue
+            out.append((start - offset, start + len(raw) - offset, url))
+            cur = start + len(raw)
+        return out, missed
+
+    def _names(self, text: str) -> set[str]:
+        return {c.normalized for c in self._run(text) if not c.is_pin_cite}
+
+    def spans(self, text: str, antecedent: str | None = None
+              ) -> list[tuple[int, int, str]]:
+        """``(start, end, url)`` for each citation in ``text``: in order,
+        never overlapping.
+
+        ``antecedent`` is a full citation the text's surroundings name as its
+        subject (a table row's Source Link label).  A short form that finds
+        no antecedent in ``text`` resolves against it, unless ``text`` cites
+        that same authority in full, where "Id." more likely means another.
+        """
+        if not (any(ch.isdigit() for ch in text) or _ID_RE.search(text)):
+            return []
+        key = (text, antecedent)
+        hit = self._cache.get(key)
+        if hit is None:
+            hit = self._resolve(text)
+            # A bare "Id." with nothing before it is not reported at all, so
+            # look for one as well as for a short form reported unresolved.
+            if antecedent and (hit[1] or _ID_RE.search(text)):
+                named = self._names(antecedent)
+                if len(named) == 1 and not named & self._names(text):
+                    lead = antecedent.strip() + ". "
+                    alt = self._resolve(lead + text, len(lead))
+                    if len(alt[0]) > len(hit[0]):
+                        hit = alt
+            self._cache[key] = hit
+        self.unlinked += hit[1]
+        return hit[0]
+
+    def record(self, url: str) -> None:
+        """Count one citation rendered as a link."""
+        self.linked += 1
+        self.ndlaw += url.startswith(_NDLAW)
 
 
 # ---------------------------------------------------------------------------
@@ -347,8 +588,9 @@ def _slug(text: str, taken: set[str]) -> str:
 
 
 class Renderer:
-    def __init__(self, blocks: list[dict]):
+    def __init__(self, blocks: list[dict], linker: CiteLinker | None = None):
         self.blocks = blocks
+        self.linker = linker
         self.sections: list[dict] = []
         self.taken: set[str] = set()
         self.title: str | None = None
@@ -369,6 +611,10 @@ class Renderer:
     def _emit(self, html_str: str):
         self._section()["html"].append(html_str)
 
+    def _inline(self, text: str, antecedent: str | None = None) -> str:
+        """Inline markdown for the report's body, citations linked."""
+        return render_inline(text, self.linker, antecedent)
+
     # -- blocks --------------------------------------------------------------
 
     def render(self) -> None:
@@ -382,7 +628,7 @@ class Renderer:
         if kind == "heading":
             self._heading(b, sink, standalone=into is None)
         elif kind == "para":
-            body = "<br>".join(render_inline(x) for x in b.get("lines", [b["text"]]))
+            body = "<br>".join(self._inline(x) for x in b.get("lines", [b["text"]]))
             sink(f"<p>{body}</p>")
         elif kind == "hr":
             sink("<hr>")
@@ -418,7 +664,7 @@ class Renderer:
         if not standalone:
             lv = min(max(level, 3), 6)
             cls = ' class="alert-h"' if alert else ""
-            sink(f"<h{lv}{cls}>{render_inline(text)}</h{lv}>")
+            sink(f"<h{lv}{cls}>{self._inline(text)}</h{lv}>")
             return
 
         if level <= 2:
@@ -434,7 +680,7 @@ class Renderer:
             sec["alert"] = True
         cls = " alert-h" if alert else ""
         sec["html"].append(
-            f'<h3 id="{sid}" class="sub{cls}">{render_inline(text)}</h3>')
+            f'<h3 id="{sid}" class="sub{cls}">{self._inline(text)}</h3>')
 
     def _list(self, b: dict) -> str:
         tag = "ol" if b["ordered"] else "ul"
@@ -447,9 +693,9 @@ class Renderer:
                 out.append(
                     f'<li class="task"><label><input type="checkbox" '
                     f'data-cb="{cid}"{checked}> '
-                    f'<span>{render_inline(item["text"])}</span></label></li>')
+                    f'<span>{self._inline(item["text"])}</span></label></li>')
             else:
-                out.append(f"<li>{render_inline(item['text'])}</li>")
+                out.append(f"<li>{self._inline(item['text'])}</li>")
         out.append(f"</{tag}>")
         return "\n".join(out)
 
@@ -459,6 +705,10 @@ class Renderer:
         norm = [_norm_header(h) for h in header]
         status_cols = {i for i, h in enumerate(norm) if h in _STATUS_HEADERS}
         file_cols = {i for i, h in enumerate(norm) if h in _FILE_HEADERS}
+        # The Source Link label is the row's authority in normalized form: the
+        # antecedent of an "Id." standing alone in the Citation column.
+        cite_col = norm.index("citation") if "citation" in norm else None
+        link_col = norm.index("source link") if "source link" in norm else None
 
         sec = self._section()
         self.table_seq += 1
@@ -470,6 +720,10 @@ class Renderer:
             cells = (row + [""] * ncols)[:ncols]
             worst = "neutral"
             tds: list[str] = []
+            subject = None
+            if cite_col is not None and link_col is not None:
+                lm = _LINK_RE.search(cells[link_col])
+                subject = _plain(lm.group(1)) if lm else None
             for idx, cell in enumerate(cells):
                 kind = "neutral"
                 if idx in status_cols:
@@ -478,7 +732,7 @@ class Renderer:
                     kind = classify_file_cell(cell)
                 if _RANK[kind] > _RANK[worst]:
                     worst = kind
-                inner = render_inline(cell)
+                inner = self._inline(cell, subject if idx == cite_col else None)
                 if kind in ("ok", "caution", "problem"):
                     gly = _GLYPH[kind]
                     inner = (f'<span class="badge b-{kind}">'
@@ -541,6 +795,10 @@ body{
 }
 a{color:var(--accent);}
 a:hover{text-decoration:none;}
+a.cite{color:inherit; text-decoration-color:var(--accent);
+  text-decoration-thickness:1px; text-underline-offset:2px;}
+a.cite:hover{color:var(--accent); text-decoration:underline;
+  text-decoration-thickness:2px;}
 code{font-family:var(--mono); font-size:0.88em; background:var(--surface-2);
   padding:1px 4px; border-radius:3px;}
 
@@ -683,7 +941,7 @@ footer.report p{margin:0 0 4px; max-width:none;}
     color:#000 !important; padding:0 3px;}
   blockquote.alert{background:transparent; border-left:2pt solid #000;}
   a{color:#000; text-decoration:none;}
-  a[href^="http"]::after{content:" \\003c" attr(href) "\\003e";
+  a[href^="http"]:not(.cite)::after{content:" \\003c" attr(href) "\\003e";
     font-size:7.5pt; color:#333; word-break:break-all;}
 }
 """
@@ -841,10 +1099,15 @@ def title_from_stem(stem: str) -> str:
 
 def build_page(md_text: str, title: str | None = None,
                cite_review: str | None = None,
-               fallback_title: str | None = None) -> str:
-    """Render an analysis markdown report to a self-contained HTML page."""
+               fallback_title: str | None = None,
+               linker: CiteLinker | None = None) -> str:
+    """Render an analysis markdown report to a self-contained HTML page.
+
+    ``linker`` (a ``CiteLinker`` built from the same ``md_text``) turns the
+    report's citations into links; without one they stay text.
+    """
     blocks = parse_blocks(md_text.split("\n"))
-    r = Renderer(blocks)
+    r = Renderer(blocks, linker)
     r.render()
 
     doc_title = (title or r.title or fallback_title or "JetRedline Analysis")
@@ -973,9 +1236,17 @@ def main() -> int:
         return 1
 
     md_text = src.read_text(encoding="utf-8")
+    try:
+        linker = CiteLinker(md_text)
+    except ImportError as e:
+        linker = None
+        print("analysis_to_html: WARNING: citations are NOT linked: jetcite "
+              f"could not be imported ({type(e).__name__}: {e}). Run this "
+              "script with the skill's venv python.", file=sys.stderr)
     page = build_page(md_text, title=args.title or None,
                       cite_review=args.cite_review,
-                      fallback_title=title_from_stem(src.stem))
+                      fallback_title=title_from_stem(src.stem),
+                      linker=linker)
 
     out = Path(args.output) if args.output else src.with_suffix(".html")
     out.write_text(page, encoding="utf-8")
@@ -990,6 +1261,18 @@ def main() -> int:
     print(f"analysis_to_html: wrote {out} "
           f"({sections} sections, {r.table_seq} tables, "
           f"{problems} flagged rows, {cautions} partial/unverified)")
+    if linker is not None:
+        line = (f"analysis_to_html: {linker.linked} citations linked "
+                f"({linker.ndlaw} to ndlaw.org, "
+                f"{linker.linked - linker.ndlaw} to official sources)")
+        if linker.unlinked:
+            line += (f"; {linker.unlinked} left as text (a short form with "
+                     "no full citation beside it, or no known source)")
+        print(line)
+        if linker.errors:
+            print(f"analysis_to_html: WARNING: the citation scanner failed on "
+                  f"{linker.errors} passage(s); their citations are not "
+                  "linked.", file=sys.stderr)
 
     if args.check:
         misses = coverage_misses(md_text, page)

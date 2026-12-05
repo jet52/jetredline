@@ -37,7 +37,7 @@ Before anything is read, the draft and every supplied PDF are scanned for concea
 
 The analysis document is written as markdown (`<case>-ANALYSIS.md`) and rendered to a single self-contained HTML page (`<case>-ANALYSIS.html`) beside it. The markdown is the record; the HTML is what you read.
 
-The page is built for triage: a banner and a sidebar table of contents show how many rows each section flagged, status cells become badges (each with a glyph and its label, so the colors are not doing the work), and every substantial table gets a filter box and a **Problems only** toggle. It prints cleanly — use the browser's print-to-PDF for a chambers copy. Open it in any browser; nothing is fetched from the network.
+The page is built for triage: a banner and a sidebar table of contents show how many rows each section flagged, status cells become badges (each with a glyph and its label, so the colors are not doing the work), and every substantial table gets a filter box and a **Problems only** toggle. Every citation is a link: North Dakota opinions, the Century Code, the Administrative Code, and court rules open at [ndlaw.org](https://ndlaw.org), at the pinpoint where the citation gives one; other authority opens at its official source. A link is a convenience, not a verification: the status columns say what was checked. It prints cleanly — use the browser's print-to-PDF for a chambers copy. Open it in any browser; nothing is fetched from the network.
 
 One caution: a count of zero flagged rows is not a clean bill of health. Only columns with a recognized status vocabulary are counted, and findings also live in tables without one and in the narrative sections.
 

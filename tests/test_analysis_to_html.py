@@ -322,3 +322,189 @@ def test_qualified_verified_results_classify_by_their_support():
     assert classify_status("Verified (sampled 3 of 6)") == "caution"
     assert classify_status(
         "Verified by absence (searched: all transcripts)") == "caution"
+
+
+# ---------------------------------------------------------------------------
+# Citation links
+# ---------------------------------------------------------------------------
+
+from analysis_to_html import CiteLinker  # noqa: E402
+
+ND = 'href="https://ndlaw.org/cite/'
+
+
+def _linked(md, text=None, antecedent=None):
+    """Render ``text`` (default: all of ``md``) against a linker built from
+    the report ``md``; returns (html, linker)."""
+    linker = CiteLinker(md)
+    return render_inline(md if text is None else text, linker, antecedent), linker
+
+
+class TestCiteLinks:
+    def test_nd_opinion_opens_at_ndlaw_at_its_pinpoint(self):
+        out, linker = _linked("*Doe v. Roe*, 2026 ND 1, ¶ 17, 999 N.W.3d 100.")
+        assert ND + '2026%20ND%201,%20%C2%B6%2017"' in out
+        assert '<a class="cite"' in out and ">2026 ND 1, ¶ 17</a>" in out
+        assert "<em>Doe v. Roe</em>" in out
+        # the parallel reporter cite is North Dakota authority on that evidence
+        assert out.count(ND) == 2
+        assert (linker.linked, linker.ndlaw, linker.unlinked) == (2, 2, 0)
+
+    @pytest.mark.parametrize("cite", [
+        "N.D.C.C. § 12.1-32-01(4)",
+        "N.D.R.Crim.P. 11(b)(1)",
+        "N.D.A.C. § 75-02-04.1-07",
+    ])
+    def test_nd_statutes_rules_and_regulations_open_at_ndlaw(self, cite):
+        out, _ = _linked(f"See {cite}.")
+        assert ND in out and f">{cite}</a>" in out
+
+    @pytest.mark.parametrize("cite,host", [
+        ("N.D. Const. art. I, § 12", "ndconst.org"),
+        ("384 U.S. 436", "supreme.justia.com"),
+        ("42 U.S.C. § 1983", "govinfo.gov"),
+        ("512 F.3d 360", "courtlistener.com"),
+    ])
+    def test_everything_else_opens_at_its_official_source(self, cite, host):
+        out, linker = _linked(f"See {cite}.")
+        assert ND not in out
+        assert re.search(r'<a class="cite" href="https://[^"]*' + re.escape(host), out)
+        assert f'title="{host}"' in out
+        assert (linker.linked, linker.ndlaw) == (1, 0)
+
+    def test_code_spans_and_existing_links_are_left_alone(self):
+        out, linker = _linked(
+            "`2026 ND 1` and [2026 ND 2](https://www.ndcourts.gov/x/2) "
+            "and 2026 ND 3.")
+        assert "<code>2026 ND 1</code>" in out
+        assert '<a href="https://www.ndcourts.gov/x/2" rel="noopener">2026 ND 2</a>' in out
+        assert out.count("<a ") == 2 and out.count('class="cite"') == 1
+        assert ND + '2026%20ND%203"' in out
+        assert linker.linked == 1
+
+    def test_id_resolves_against_a_citation_beside_it(self):
+        out, _ = _linked("*Doe*, 2026 ND 1, ¶ 17. *Id.* ¶ 18.")
+        url = ND + '2026%20ND%201,%20%C2%B6%2018"'
+        # the emphasis survives, and both halves of the short form are linked
+        assert re.search(r"<em><a [^>]*" + re.escape(url) + r"[^>]*>Id\.</a></em>", out)
+        assert re.search(r"<a [^>]*" + re.escape(url) + r"[^>]*> ¶ 18</a>", out)
+
+    def test_id_standing_alone_is_not_guessed_at(self):
+        out, linker = _linked("Doe, 2026 ND 1, ¶ 17.\n\nNext row.", "*Id.* ¶ 18")
+        assert "<a " not in out and out == "<em>Id.</em> ¶ 18"
+        assert linker.unlinked == 1
+
+    def test_bare_nw_cite_needs_evidence_it_is_north_dakota(self):
+        bare = "Roe v. Poe, 999 N.W.2d 612, 616"
+        out, _ = _linked(bare)
+        assert "courtlistener.com" in out and ND not in out
+        # ... which may sit anywhere in the report
+        out, _ = _linked("Roe v. Poe, 999 N.W.2d 612 (N.D. 1994).\n\n" + bare, bare)
+        assert ND in out and "courtlistener" not in out
+        assert out.endswith("999%20N.W.2d%20612,%20616\" rel=\"noopener\" "
+                            "title=\"ndlaw.org\">999 N.W.2d 612</a>, 616")
+
+    def test_reporter_short_form_finds_its_full_citation_in_the_report(self):
+        report = "Roe v. Poe, 999 N.W.2d 612 (N.D. 1994).\n\nElsewhere."
+        out, _ = _linked(report, "Roe, 999 N.W.2d at 616")
+        assert ND in out and "N.W.2d%20612,%20616" in out
+        assert ">999 N.W.2d at 616</a>" in out
+        # a page the opinion cannot reach is some other case in the volume
+        out, linker = _linked(report, "Roe, 999 N.W.2d at 900")
+        assert "<a " not in out and linker.unlinked == 1
+        out, _ = _linked(report, "Roe, 999 N.W.2d at 600")
+        assert "<a " not in out
+
+    def test_scanner_failure_costs_links_not_content(self):
+        def boom(*a, **k):
+            raise RuntimeError("scanner bug")
+        linker = CiteLinker("2026 ND 1", scan=boom)
+        assert render_inline("Doe, 2026 ND 1.", linker) == "Doe, 2026 ND 1."
+        assert linker.errors == 2 and linker.linked == 0
+
+
+CITE_TABLE = """## Citations
+
+| ¶ | Citation | Type | Quote Check | Via | Source Link | Notes |
+|---|---|---|---|---|---|---|
+| 4 | *Doe v. Roe*, 2026 ND 1, ¶ 17, 999 N.W.3d 100 | Opinion | Verified | ndlaw | [2026 ND 1](https://www.ndcourts.gov/supreme-court/opinions/1) | — |
+| 5 | *Id.* ¶ 18 | Opinion | Verified | ndlaw | [2026 ND 1](https://www.ndcourts.gov/supreme-court/opinions/1) | — |
+| 6 | *Id.* ("must be unequivocal") | Opinion | Verified | ndlaw | [2026 ND 1](https://www.ndcourts.gov/supreme-court/opinions/1) | *Id.* here is unresolved |
+| 7 | *Id.* ¶ 9 (quoting *Doe*, 2026 ND 1, ¶ 3) | Opinion | Verified | ndlaw | [2026 ND 1](https://www.ndcourts.gov/supreme-court/opinions/1) | — |
+| 8 | *Miranda v. Arizona*, 384 U.S. 436, 444 (1966) | Opinion | Verified | CourtListener | [384 U.S. 436](https://www.courtlistener.com/c/U.S./384/436/) | — |
+"""
+
+
+@pytest.fixture(scope="module")
+def rows():
+    page = build_page(CITE_TABLE, linker=CiteLinker(CITE_TABLE))
+    return re.findall(r"<tr data-status.*?</tr>", page, re.S)
+
+
+class TestCiteLinksInPage:
+    def test_citation_column_links_and_source_link_keeps_the_official_url(self, rows):
+        assert ND + '2026%20ND%201,%20%C2%B6%2017"' in rows[0]
+        assert ('<a href="https://www.ndcourts.gov/supreme-court/opinions/1" '
+                'rel="noopener">2026 ND 1</a>') in rows[0]
+
+    def test_id_row_resolves_against_its_own_source_link(self, rows):
+        assert ND + '2026%20ND%201,%20%C2%B6%2018"' in rows[1]
+        # a bare Id. opens the authority; the Notes column has no such subject
+        cells = re.findall(r"<td.*?</td>", rows[2], re.S)
+        assert ND + '2026%20ND%201"' in cells[1]
+        assert "<a " not in cells[-1]
+
+    def test_id_is_left_alone_when_the_row_cites_that_authority_in_full(self, rows):
+        cells = re.findall(r"<td.*?</td>", rows[3], re.S)
+        assert "<em>Id.</em> ¶ 9" in cells[1]
+        assert ND + '2026%20ND%201,%20%C2%B6%203"' in cells[1]
+        assert cells[1].count("<a ") == 1
+
+    def test_other_jurisdictions_link_to_the_official_source(self, rows):
+        assert 'class="cite" href="https://supreme.justia.com/' in rows[4]
+
+    def test_without_a_linker_nothing_is_linked(self):
+        assert 'class="cite"' not in build_page(CITE_TABLE).split("<main>")[1]
+
+    def test_links_do_not_cost_coverage(self):
+        page = build_page(CITE_TABLE, linker=CiteLinker(CITE_TABLE))
+        assert coverage_misses(CITE_TABLE, page) == []
+
+    def test_print_omits_the_url_after_a_citation_link(self):
+        page = build_page(CITE_TABLE, linker=CiteLinker(CITE_TABLE))
+        assert 'a[href^="http"]:not(.cite)::after' in page
+
+
+class TestCiteLinksCli:
+    SCRIPT = (__import__("pathlib").Path(__file__).resolve().parent.parent
+              / "skills" / "jetredline" / "analysis_to_html.py")
+
+    def test_reports_what_it_linked(self, tmp_path):
+        import sys
+        src = tmp_path / "Case_Opinion-ANALYSIS.md"
+        src.write_text(CITE_TABLE, encoding="utf-8")
+        r = subprocess.run([sys.executable, str(self.SCRIPT), str(src), "--check"],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert "6 citations linked (5 to ndlaw.org, 1 to official sources)" in r.stdout
+        assert "1 left as text" in r.stdout
+        assert "coverage check passed" in r.stdout
+        assert 'class="cite"' in (tmp_path / "Case_Opinion-ANALYSIS.html").read_text(
+            encoding="utf-8")
+
+    def test_without_jetcite_the_page_still_renders_and_says_so(
+            self, tmp_path, monkeypatch, capsys):
+        import analysis_to_html
+
+        def missing():
+            raise ModuleNotFoundError("No module named 'bs4'")
+        monkeypatch.setattr(analysis_to_html, "_load_jetcite", missing)
+        src = tmp_path / "Case_Opinion-ANALYSIS.md"
+        src.write_text(CITE_TABLE, encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["analysis_to_html.py", str(src), "--check"])
+        assert analysis_to_html.main() == 0
+        captured = capsys.readouterr()
+        assert "citations are NOT linked" in captured.err
+        assert "citations linked" not in captured.out
+        page = (tmp_path / "Case_Opinion-ANALYSIS.html").read_text(encoding="utf-8")
+        assert 'class="cite"' not in page.split("<main>")[1] and "2026 ND 1" in page

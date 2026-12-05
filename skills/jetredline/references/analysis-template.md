@@ -302,8 +302,10 @@ The script reads those figures from this session's transcript (located via `$CLA
 ## Analysis report HTML (Step 10b; CLI and Cowork, always generated)
 
 ```bash
-python3 "$SKILL_DIR/analysis_to_html.py" <stem>-ANALYSIS.md --check [--cite-review <stem>-CITE-REVIEW.html]
+$VENV_PYTHON "$SKILL_DIR/analysis_to_html.py" <stem>-ANALYSIS.md --check [--cite-review <stem>-CITE-REVIEW.html]
 ```
+
+Use the venv python: the citation links come from the bundled jetcite, which the system python usually cannot import. Without it the page still renders, its citations unlinked, and stderr says `citations are NOT linked`.
 
 Run it **after** the provenance stamp, never before: Step 10a appends the footer and the subagent-token table to the markdown, and the HTML is a render of whatever the file holds at that moment. It writes `<stem>-ANALYSIS.html` beside the markdown — a single self-contained page, light-only, no network fetches, no sidecar directory, safe to email or hand over in Cowork as-is. Add `--cite-review` once Step 11b has produced that page, so the report links to it. `--check` verifies that every source line survived into the page and exits 3 if any did not; if it reports misses, say so and deliver the markdown alongside — never silently ship a page that dropped content. The markdown stays the source of truth; if you edit the report afterward, re-run the command (idempotent, about a second). Skip it only in audit mode and web mode.
 
@@ -312,7 +314,15 @@ The report is a triage document, and the page is built to be read that way:
 - **status badges** on the report's status columns (`Result`, `Addressed`, `Quote check`, `Page check`, `Supports?`, `Caption check`, `Matched file`) — each badge carries a glyph and its text label, so color is never load-bearing, and the palette is legible to red-green colorblind readers;
 - a **filter box and a "problems only" toggle** on each substantial table — the fastest way through a 60-row citation table;
 - **checkbox persistence** for the "Authorities relied on but not located" worklist;
-- a **print stylesheet**: printing or saving to PDF from the browser produces a clean chambers document, with wide tables shrunk to fit, header rows repeated across pages, and link URLs printed after their text.
+- **every citation a link**, in the narrative and in every table: North Dakota opinions, N.D.C.C., N.D.A.C., and court rules open at ndlaw.org, at the pinpoint where the citation gives one; the N.D. Constitution opens at ndconst.org, session laws at the ndlegis.gov volume, and other jurisdictions' authority at its official source. The renderer adds these from the citation text alone (nothing is fetched, nothing is verified), so do not hand-link citations in the markdown for the page's sake. A markdown link already in the report, such as the Pass 3B **Source Link** column, keeps its own URL: a row offers ndlaw.org on the citation and the official source beside it;
+- a **print stylesheet**: printing or saving to PDF from the browser produces a clean chambers document, with wide tables shrunk to fit, header rows repeated across pages, and link URLs printed after their text (the citation links excepted: a citation is its own reference).
+
+What the citation links cannot do, so that nobody reads more into them than is there:
+
+- A link is not a verification. A miscited authority gets a link that 404s or opens the wrong page; the status columns, not the links, say what was checked.
+- A short form resolves against a full citation in its own paragraph or table cell, or, in a table with **Citation** and **Source Link** columns, against the authority its row's Source Link names. An *Id.* with neither stays plain text, as does one whose row cites that same authority in full (it more likely refers to another). The script prints how many citations were left as text.
+- A bare North Western Reporter cite (`510 N.W.2d 612`) links to ndlaw.org only when the report somewhere shows it to be a North Dakota opinion: a parallel ND cite or a `(N.D. 1994)` parenthetical. Otherwise it opens at CourtListener, which is right for any state.
+- Only citations jetcite recognizes are linked. A second section in a string (`§ 12.1-32-01 and § 12.1-32-02`), and some other states' statutes, are not.
 
 A count of zero flagged rows is **not** a clean bill of health, and the page says so: only columns with a recognized status vocabulary are counted, and findings also live in tables without one and in the narrative sections. Do not report it as a clean run.
 
