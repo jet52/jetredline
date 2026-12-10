@@ -39,6 +39,7 @@ from urllib.parse import quote, urlparse
 # either way, as the lib/ imports below already do.
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
+import media_sources as _media
 import parallel_check as _pcheck
 import review_state as _rstate
 import usreports_pdf as _usr
@@ -1449,7 +1450,7 @@ def _normalize_result(raw: str | None) -> str:
 # renders it beside the PDF, and ``_support_check`` warns when a counted claim
 # arrives with fewer sources than it counts.
 
-_SRC_KEYS = ("raw", "item", "file", "page", "para_pin", "quote")
+_SRC_KEYS = ("raw", "item", "file", "page", "para_pin", "quote", "time")
 
 
 def _cell_source(cell: dict, label: str) -> dict | None:
@@ -1780,15 +1781,25 @@ def _candidate_manifests(base_dir: Path) -> list[Path]:
     return out
 
 
+# File hints already reported as an unsupported type, so a file cited by
+# twenty facts warns once.
+_UNSUPPORTED_WARNED: set[str] = set()
+
+
 def _resolve_fact_source(src: dict, record_dir: Path | None,
                          manifest: list[dict], base_dir: Path,
                          manifest_dir: Path | None = None) -> Path | None:
-    """Resolve one facts-ledger source ref to a PDF on disk.
+    """Resolve one facts-ledger source ref to a file on disk.
 
     Order: explicit file hint -> record item (R243 -> 'R243 - *.pdf' in the
     record dir) -> docket number via the manifest -> name fragment matched
     against manifest filenames, then against PDFs in the project dir.
     Manifest filenames resolve against the manifest's own directory.
+
+    The result is a PDF, or — for a recording — a transcript or the media
+    file itself; ``_media.source_kind`` tells them apart. A ``file`` hint of
+    any other type is refused with a warning and resolution falls through,
+    so the PDF viewer is never handed bytes that are not a PDF.
     """
     manifest_dir = manifest_dir or base_dir
     hint = src.get("file")
@@ -1797,7 +1808,19 @@ def _resolve_fact_source(src: dict, record_dir: Path | None,
         if not p.is_absolute():
             p = base_dir / p
         if p.exists():
-            return p
+            kind = _media.source_kind(p)
+            if kind == "pdf":
+                return p
+            if kind == "transcript":
+                # A text sidecar of a PDF ('R74 - Order.txt') means the PDF.
+                return _media.sibling_pdf(p) or p
+            if kind == "media":
+                return _media.sibling_transcript(p) or p
+            if str(p) not in _UNSUPPORTED_WARNED:
+                _UNSUPPORTED_WARNED.add(str(p))
+                print(f"  Warning: fact source {p.name} is neither a PDF nor "
+                      "a transcript or recording; not embedded.",
+                      file=sys.stderr)
 
     item = (src.get("item") or src.get("raw") or "").strip()
     raw = (src.get("raw") or "").strip()
@@ -1818,9 +1841,18 @@ def _resolve_fact_source(src: dict, record_dir: Path | None,
         # emits, which collapses ' - ' to '-'). In both globs the literal
         # dash boundary keeps R24 from matching R243.
         matches = (sorted(record_dir.glob(f"R{m.group(1)} - *.pdf"))
-                   or sorted(record_dir.glob(f"R{m.group(1)}-*.pdf")))
+                   or sorted(record_dir.glob(f"R{m.group(1)}-*.pdf"))
+                   or sorted(record_dir.glob(f"R{m.group(1)}_*.pdf")))
         if matches:
             return matches[0]
+        # No PDF: the item may be a recording ('R75_Smith_BWC.mp4'), shown
+        # through its transcript when one sits beside it.
+        media = _media.find_media(m.group(1), [record_dir, base_dir])
+        if media:
+            return _media.sibling_transcript(media) or media
+        cues = _media.find_cue_transcript(m.group(1), [record_dir, base_dir])
+        if cues:
+            return cues
 
     token = item.split(",")[0].split("¶")[0].strip().rstrip(".")
     if token.isdigit() and manifest:
@@ -1933,6 +1965,12 @@ def _generate_local_pdf_viewers(pdf_paths: list[Path], output_path: Path,
     for p in pdf_paths:
         rp = p.resolve()
         if str(rp) not in out and rp not in uniq:
+            # PDF.js shows "Invalid PDF structure" for anything else; a
+            # transcript or recording has its own viewer (media_sources).
+            if rp.exists() and not _media.is_pdf(rp):
+                print(f"  Warning: {rp.name} is not a PDF; not embedded.",
+                      file=sys.stderr)
+                continue
             uniq.append(rp)
 
     if link_pdfs:
@@ -1990,6 +2028,22 @@ def _generate_local_pdf_viewers(pdf_paths: list[Path], output_path: Path,
             print(f"    linked (not embedded): {name} ({nbytes / 1e6:.1f} MB)",
                   file=sys.stderr)
     return out
+
+
+def _source_href(src: dict, viewers: dict[str, str],
+                 link_pdfs: bool) -> str | None:
+    """The viewer URL, with its landing hash, for one resolved source ref."""
+    resolved = src.get("_resolved_path")
+    base_url = viewers.get(resolved) if resolved else None
+    if not base_url:
+        return None
+    if src.get("_kind") in ("transcript", "media"):
+        return base_url + _media.av_source_hash(src)
+    if link_pdfs:
+        page = src.get("page")
+        return base_url + (f"#page={page}"
+                           if isinstance(page, int) and page > 0 else "")
+    return base_url + _fact_source_hash(src)
 
 
 def _fact_source_hash(src: dict) -> str:
@@ -3304,8 +3358,17 @@ _JS = """\
         modes.push({
           key: 'record',
           label: (ev ? (si + 1) + '/' + srcs.length + ' \\u00b7 ' : '') + s.label,
-          badge: 'record',
-          badgeTitle: 'Cited record/brief source, embedded from the case files.',
+          badge: s.kind === 'transcript' ? 'transcript'
+               : s.kind === 'media' ? 'recording' : 'record',
+          badgeTitle: s.kind === 'transcript'
+            ? 'A transcript of a recorded record item, not a PDF. The ' +
+              'recording plays above it when the media file is beside ' +
+              'the record; listen at the cited time before relying on it.'
+            : s.kind === 'media'
+            ? 'A recorded record item with no transcript, cued to the ' +
+              'cited time.'
+            : 'Cited record/brief source, embedded from the case files.',
+          badgeCls: 'is-record',
           url: null,
           render: function() {
             paint(si, s.href
@@ -4353,22 +4416,13 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             para_num = int(m.group(0)) if m else None
         srcs = []
         for s in f.get("sources", []):
-            resolved = s.get("_resolved_path")
-            base_url = fact_viewers.get(resolved) if resolved else None
-            href = None
-            if base_url:
-                if link_pdfs:
-                    page = s.get("page")
-                    href = base_url + (f"#page={page}"
-                                       if isinstance(page, int) and page > 0
-                                       else "")
-                else:
-                    href = base_url + _fact_source_hash(s)
+            href = _source_href(s, fact_viewers, link_pdfs)
             pin = (s.get("raw") or s.get("item") or "source").strip()
             srcs.append({
                 "label": (s.get("_label") or pin).strip(),
                 "pin": pin,
                 "href": href,
+                "kind": s.get("_kind") or "pdf",
                 "page": s.get("page"),
                 "quote": (s.get("quote") or "").strip() or None,
             })
@@ -4409,20 +4463,11 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             para_num = int(m.group(0)) if m else None
         srcs = []
         for s in a.get("sources", []):
-            resolved = s.get("_resolved_path")
-            base_url = fact_viewers.get(resolved) if resolved else None
-            href = None
-            if base_url:
-                if link_pdfs:
-                    page = s.get("page")
-                    href = base_url + (f"#page={page}"
-                                       if isinstance(page, int) and page > 0
-                                       else "")
-                else:
-                    href = base_url + _fact_source_hash(s)
+            href = _source_href(s, fact_viewers, link_pdfs)
             srcs.append({
                 "label": (s.get("raw") or s.get("item") or "source").strip(),
                 "href": href,
+                "kind": s.get("_kind") or "pdf",
                 "page": s.get("page"),
                 "quote": (s.get("quote") or "").strip() or None,
             })
@@ -4605,6 +4650,13 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
 # ---------------------------------------------------------------------------
 
 def main():
+    # A Windows console (cp1252) cannot encode "\u2192" and similar marks;
+    # print a replacement character rather than die partway through a run.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     parser = argparse.ArgumentParser(
         description="Generate citation review HTML from an opinion and its citations."
     )
@@ -4899,6 +4951,22 @@ def main():
                 break
 
     fact_pdfs: list[Path] = []
+    # Transcripts and recordings get their own viewer, keyed by path, with
+    # the record items whose refs cite each one (to find the recordings).
+    av_sources: dict[str, set[str]] = {}
+
+    def _take(s: dict, p: Path) -> None:
+        s["_resolved_path"] = str(p.resolve())
+        kind = _media.source_kind(p) or "pdf"
+        s["_kind"] = kind
+        if kind == "pdf":
+            fact_pdfs.append(p)
+        else:
+            items = av_sources.setdefault(s["_resolved_path"], set())
+            it = _media.source_item(s)
+            if it:
+                items.add(it)
+
     unresolved = 0
     total_refs = sum(len(f["sources"]) for f in facts)
     record_refs = [s for f in facts for s in f["sources"] if _is_record_ref(s)]
@@ -4929,8 +4997,7 @@ def main():
                 p = _resolve_fact_source(s, record_dir, manifest, base_dir,
                                          manifest_dir)
                 if p:
-                    s["_resolved_path"] = str(p.resolve())
-                    fact_pdfs.append(p)
+                    _take(s, p)
                 else:
                     unresolved += 1
     auth_unresolved = 0
@@ -4939,8 +5006,7 @@ def main():
             p = _resolve_fact_source(s, record_dir, manifest, base_dir,
                                      manifest_dir)
             if p:
-                s["_resolved_path"] = str(p.resolve())
-                fact_pdfs.append(p)
+                _take(s, p)
             else:
                 auth_unresolved += 1
     if total_refs and not args.no_fact_sources:
@@ -4980,6 +5046,8 @@ def main():
                                                 link_pdfs=args.link_pdfs,
                                                 asset_budget=args.asset_budget)
                     if fact_pdfs else {})
+    fact_viewers.update(_media.generate_av_viewers(
+        av_sources, out, search_dirs=[record_dir, base_dir]))
 
     for meta in sources_meta.values():
         pp = meta.pop("_pdf_path", None)

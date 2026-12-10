@@ -222,3 +222,21 @@ def test_fk_estimate_tracks_textstat():
     finally:
         R.textstat = saved
     assert abs(estimate - textstat.flesch_kincaid_grade(text)) < 2.5
+
+
+def test_fk_falls_back_on_nltk_path_guard(capsys):
+    """NLTK's path guard raises ValueError, not LookupError, when the
+    MSIX-packaged Windows app virtualizes %APPDATA%; FK must still degrade."""
+    class Guarded:
+        @staticmethod
+        def flesch_kincaid_grade(text):
+            raise ValueError("Security Violation [CorpusReader]: Path "
+                             "C:\\x\\cmudict escapes root C:\\y")
+    saved, R.textstat = R.textstat, Guarded
+    saved_noted, R._FK_FALLBACK_NOTED = R._FK_FALLBACK_NOTED, False
+    try:
+        grade = R.fk_grade("The court ruled. The parties appealed.")
+    finally:
+        R.textstat, R._FK_FALLBACK_NOTED = saved, saved_noted
+    assert isinstance(grade, float)
+    assert "ValueError: Security Violation" in capsys.readouterr().err

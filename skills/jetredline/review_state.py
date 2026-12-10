@@ -258,6 +258,13 @@ def counts(payload: dict) -> dict:
 
 
 def main() -> None:
+    # A Windows console (cp1252) cannot encode "\u2192" and similar marks;
+    # print a replacement character rather than die partway through a run.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(
         description="Inspect exported cite-review state files.",
         formatter_class=argparse.RawDescriptionHelpFormatter)

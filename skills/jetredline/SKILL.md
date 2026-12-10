@@ -106,6 +106,7 @@ If the user proceeds, carry it forward in exactly two places: one clause in the 
 Then scan the current working directory for:
 - **`.docx` files** — potential draft opinions, memos, or dissents
 - **`.pdf` files** — potential briefs, record packets, or supporting references
+- **Recordings and their transcripts** — a record item that is a recording (`.mp4`, `.mp3`, …: a body-camera video, a 911 call), named by record item (`R75_Smith_BWC.mp4`), and any transcript of it (`R75_Smith_BWC.vtt` beside it, or a timestamped `.txt` machine transcript). Each recording is an input for Step 11: `ingested-text (transcript)` when a transcript exists, `not-ingested (recording; no transcript)` when none does. Give the transcript paths to Pass 4 with the PDFs. A recording with no transcript can be transcribed locally to WebVTT before the run (jetprep's `transcribe_media.py`); the citation review page then shows the transcript with the cited passage highlighted and plays the recording from the cited time.
 
 If **exactly one `.docx`** is found, use it as the draft document.
 If **exactly one `.pdf`** is found, use it as the record/briefs packet for fact-checking.

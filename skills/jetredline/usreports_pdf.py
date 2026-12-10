@@ -492,6 +492,13 @@ def _parse_pages(spec: str) -> list[int]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # A Windows console (cp1252) cannot encode "\u2192" and similar marks;
+    # print a replacement character rather than die partway through a run.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(
         description="Print the official text of U.S. Reports pages "
                     "(Library of Congress scan or supremecourt.gov bound "

@@ -710,6 +710,13 @@ def _parse_range(s: str) -> tuple[int, int]:
 
 
 def main() -> int:
+    # A Windows console (cp1252) cannot encode "\u2192" and similar marks;
+    # print a replacement character rather than die partway through a run.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(prog="pdfsource", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 

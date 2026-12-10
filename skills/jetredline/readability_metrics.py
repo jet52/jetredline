@@ -19,16 +19,21 @@ from pathlib import Path
 
 try:
     import textstat
-except ImportError:
+except Exception as _e:  # ImportError, or a data-path error at import
     # Everything here but the Flesch-Kincaid grade is standard library, and
     # fk_grade() has a syllable estimate of its own. Keep the section alive
     # in a broken venv and say how to repair it: the hint names whatever
     # interpreter ran us, which the workflow sets to $VENV_PYTHON.
     textstat = None
-    print("Note: textstat is not installed; Flesch-Kincaid grades use a "
-          "syllable estimate. To restore it: uv pip install textstat "
-          f'--python "{sys.executable}"',
-          file=sys.stderr)
+    if isinstance(_e, ImportError):
+        print("Note: textstat is not installed; Flesch-Kincaid grades use a "
+              "syllable estimate. To restore it: uv pip install textstat "
+              f'--python "{sys.executable}"',
+              file=sys.stderr)
+    else:
+        print(f"Note: textstat failed to load ({type(_e).__name__}: "
+              f"{str(_e)[:120]}); Flesch-Kincaid grades use a syllable "
+              "estimate.", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -85,11 +90,17 @@ def fk_grade(text: str) -> float:
     try:
         if textstat is not None:
             return textstat.flesch_kincaid_grade(text)
-    except LookupError:
+    except (LookupError, ValueError, OSError) as e:
+        # LookupError: cmudict not installed. ValueError: NLTK's path guard
+        # refused the data dir ("Security Violation [CorpusReader]: Path ...
+        # escapes root"), which the MSIX-packaged Windows app triggers by
+        # virtualizing %APPDATA%. Either way the estimate below stands in.
         if not _FK_FALLBACK_NOTED:
+            why = ("NLTK cmudict not installed" if isinstance(e, LookupError)
+                   else f"{type(e).__name__}: {str(e)[:120]}")
             print("Note: textstat's pronouncing dictionary is unavailable "
-                  "(NLTK cmudict not installed); Flesch-Kincaid uses a "
-                  "syllable estimate.", file=sys.stderr)
+                  f"({why}); Flesch-Kincaid uses a syllable estimate.",
+                  file=sys.stderr)
             _FK_FALLBACK_NOTED = True
     words = re.findall(r"[A-Za-z']+", text)
     sents = max(1, len(re.findall(r"[.!?]+(?:\s|$)", text)))
