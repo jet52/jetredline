@@ -28,6 +28,20 @@
 - If no comparable "postconviction" authority exists and the hyphenated word cannot be dropped through ellipsis or a shorter excerpt, paraphrase the point and cite the case instead of quoting it.
 - Never silently respell "post-conviction" inside a quotation.
 
+### References to Courts
+
+**Court practice; a hard rule.** A `my-writing-voice.md` file does not override it. It applies to opinions and bench memos alike.
+
+- **The Supreme Court.** Refer to this Court as "the Court," "this Court," "we," or "our." Capitalize "Court" whenever it means the Supreme Court. Never call the Supreme Court "the court" in lowercase, and never capitalize "court" when it means the district court.
+- **The district court, first reference in each paragraph.** The first time a paragraph mentions the district court, call it "the district court," even if the preceding paragraph just named it. "The district court's" counts as a first reference.
+- **Later references in the same paragraph.** After that first reference, call it "the court." Do not repeat "the district court" in the same paragraph unless the short form would be ambiguous, as when the paragraph also discusses another court or tribunal (another district court, a juvenile court, a judicial referee, a federal court, an agency) and "the court" could point to either.
+- **Each paragraph starts fresh.** Each numbered paragraph (¶) and each footnote is its own unit. A block quote inside a paragraph does not reset the count.
+- **Quotations.** Never change "court" or "Court" inside a quotation, including quotations from the district court's own order or judgment and statutes or rules that say "the court." A "court" inside a quotation does not count as the paragraph's first reference.
+- **Generic references fall outside the rule.** "A court may," "courts have held," and "the court must find" in a statement of a general legal standard are not references to the district court in this case. When a "court" could be read either way, raise a comment instead of an edit.
+- **Redline treatment.** A bare "the court" that comes before any "district court" in its paragraph: tracked edit to "the district court." A repeated "the district court" after the first reference: tracked edit to "the court" unless the short form would be ambiguous. A lowercase "court" meaning the Supreme Court: tracked edit to "Court." Give each edit the short reason "Court practice: 'district court' on first reference in each paragraph, 'court' thereafter" (or the Supreme Court capitalization rule), not `self-evident`, so a drafter unfamiliar with the convention sees why.
+  - Not this: "¶ 14 The court found Smith's testimony credible. The district court then awarded primary residential responsibility to Smith. We conclude the district court did not clearly err."
+  - But this: "¶ 14 The district court found Smith's testimony credible. The court then awarded primary residential responsibility to Smith. We conclude the court did not clearly err."
+
 ### Pronouns and Gender-Neutral Writing
 - Prefer invisible gender-neutrality: rephrase to avoid gendered pronouns when the referent's gender is unknown or irrelevant.
 - Techniques: use a plural noun as the antecedent (allowing plural pronouns naturally), repeat the noun, restructure the sentence, replace a pronoun with an article, or use "a person who" or "one."

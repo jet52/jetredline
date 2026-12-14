@@ -9,7 +9,7 @@ Read the entire document and build a mental index of: party names (including ali
 Check for:
 - **Name/spelling inconsistencies** (e.g., "Johnson" vs "Johnsen", "Meier" vs "Meyer"). **Exclude case names** — party names in cited cases are verified in Pass 3B against official captions. Only flag non-case-name spelling inconsistencies here (party names in the case being decided, witness names, place names, ordinary words).
 - **Date inconsistencies** (same event assigned different dates in different paragraphs)
-- **Terminology drift** (switching between "defendant"/"respondent", "trial court"/"district court" without reason)
+- **Terminology drift** (switching between "defendant"/"respondent", "trial court"/"district court" without reason; shortening "the district court" to "the court" after its first reference in a paragraph is required Court practice, not drift — see `references/style-guide.md` § References to Courts)
 - **Factual contradictions** (facts section says X, analysis section says Y)
 - **Numerical inconsistencies** (amounts, counts, timelines that don't add up)
 - **Caption/party inconsistencies** (parties named differently in caption vs body)

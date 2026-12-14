@@ -380,6 +380,7 @@ Apply in priority order. Full details in `references/style-guide.md`. If `VOICE_
 - Never use Latin-derived words when plain English carries equal precision
 - Always use the Oxford comma
 - Constitutions protect, guarantee, or preserve rights — never "create" or "grant" (unless the text clearly declares a new right)
+- References to courts (Court practice): "the Court," "this Court," "we" for the Supreme Court; "the district court" on first reference in each paragraph, "the court" thereafter — full rule in `references/style-guide.md` § References to Courts
 
 **Do not propose nonbreaking-space edits.** The space after `¶`/`§` should be a nonbreaking space (U+00A0), but never raise it as a tracked change: a change bar on every citation buries the substantive edits. It is handled deterministically instead — see Step 9.
 
