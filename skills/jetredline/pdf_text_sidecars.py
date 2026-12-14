@@ -15,6 +15,12 @@ For each PDF:
     - Text comes from `pdftotext` if poppler is installed, else pypdf. Pages
       are separated by form feeds either way, so page numbers line up with
       `pdf_page_grep.py`.
+    - Pages that poppler's layout analysis shatters into one flow per word
+      (scanned transcripts with an OCR layer) are taken from
+      `pdftotext -raw` instead, in stored order (reading_order.py). Without
+      this, a quotation search against a transcript page fails even though
+      every word is in the sidecar. Sidecars written before this handling
+      existed are rewritten once (READING_ORDER_SINCE).
 
 Concealed text. Each PDF is also scanned for text a reader of the page
 cannot see (hidden_text.py; needs PyMuPDF), and concealed passages are removed
@@ -60,10 +66,26 @@ except ImportError:  # pragma: no cover - a partial install
     hidden_scan = None
     hidden_text = None
 
+try:  # per-page reading order; plain pdftotext without it
+    import reading_order
+except ImportError:  # pragma: no cover - a partial install
+    reading_order = None
+
+#: Sidecars older than this (2026-12-14 UTC) predate reading-order handling
+#: and may hold transcript pages in shattered order; they are rewritten once.
+READING_ORDER_SINCE = 1797206400
+
 
 def _pdftotext(pdf: Path):
+    """(text, pages read in stored order) from pdftotext, or None."""
     if not shutil.which("pdftotext"):
         return None
+    if reading_order is not None:
+        got = reading_order.read_pages(pdf)
+        if got is None:
+            return None
+        pages, reordered = got
+        return "".join(p + "\f" for p in pages), reordered
     try:
         r = subprocess.run(["pdftotext", str(pdf), "-"],
                            capture_output=True, timeout=300)
@@ -71,7 +93,7 @@ def _pdftotext(pdf: Path):
         return None
     if r.returncode != 0:
         return None
-    return r.stdout.decode("utf-8", errors="replace")
+    return r.stdout.decode("utf-8", errors="replace"), []
 
 
 def _pypdf(pdf: Path):
@@ -81,18 +103,24 @@ def _pypdf(pdf: Path):
         return None
     try:
         reader = PdfReader(str(pdf))
-        return "\f".join((p.extract_text() or "") for p in reader.pages)
+        # pypdf reads in stored order already.
+        return "\f".join((p.extract_text() or "") for p in reader.pages), []
     except Exception:
         return None
 
 
 def extract_text(pdf: Path):
-    """(text, method) for a PDF, or (None, None) if nothing could read it."""
+    """(text, method, reordered) for a PDF, or (None, None, []).
+
+    ``reordered`` lists the 1-indexed pages read in stored order because
+    poppler's layout analysis shattered them.
+    """
     for method, fn in (("pdftotext", _pdftotext), ("pypdf", _pypdf)):
-        text = fn(pdf)
-        if text is not None:
-            return text, method
-    return None, None
+        got = fn(pdf)
+        if got is not None:
+            text, reordered = got
+            return text, method, reordered
+    return None, None, []
 
 
 def is_ocr_copy(pdf: Path) -> bool:
@@ -178,7 +206,8 @@ def write_sidecar(pdf: Path, force: bool = False, scan: bool = True) -> dict:
         record["redacted_from_text"] = 0
     try:
         if (not force and sidecar.is_file()
-                and sidecar.stat().st_mtime >= source.stat().st_mtime):
+                and sidecar.stat().st_mtime >= source.stat().st_mtime
+                and sidecar.stat().st_mtime >= READING_ORDER_SINCE):
             # Current, but possibly written before the scan existed, or by
             # another tool: make sure it does not carry a concealed passage.
             removed = 0
@@ -197,7 +226,9 @@ def write_sidecar(pdf: Path, force: bool = False, scan: bool = True) -> dict:
         result.update(status="failed", reason=str(e))
         return result
 
-    text, method = extract_text(source)
+    got = extract_text(source)
+    text, method = got[0], got[1]
+    reordered = list(got[2]) if len(got) > 2 else []
     if text is None:
         result.update(status="failed",
                       reason="neither pdftotext nor pypdf could read it")
@@ -214,7 +245,7 @@ def write_sidecar(pdf: Path, force: bool = False, scan: bool = True) -> dict:
     chars = len("".join(text.split()))
     result.update(status="written" if chars else "empty", method=method,
                   pages=text.count("\f") + (0 if text.endswith("\f") else 1),
-                  chars=chars)
+                  chars=chars, reordered=reordered)
     return result
 
 
@@ -278,6 +309,11 @@ def main() -> int:
                 detail = (f"({pages} page{'s' if pages != 1 else ''}, "
                           f"{r['chars']:,} chars)")
                 tail = "  <- needs the OCR ladder" if r["status"] == "empty" else ""
+                if r.get("reordered"):
+                    rng = (reading_order.page_ranges(r["reordered"])
+                           if reading_order else
+                           ", ".join(map(str, r["reordered"])))
+                    tail += f"  (stored order on page(s) {rng})"
                 if r.get("concealed_removed"):
                     tail += (f"  <- {r['concealed_removed']} "
                              f"{r.get('removed_kind', 'concealed')} "

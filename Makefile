@@ -208,6 +208,7 @@ test-structure: drift-check version-check
 	@test -f skills/jetredline/textquality.py || (echo "FAIL: skills/jetredline/textquality.py missing — run 'make vendor-textquality'" && exit 1)
 	@test -f skills/jetredline/hidden_text.py || (echo "FAIL: skills/jetredline/hidden_text.py missing — run 'make vendor-hiddentext'" && exit 1)
 	@test -f skills/jetredline/nd_rules_export.py || (echo "FAIL: skills/jetredline/nd_rules_export.py missing" && exit 1)
+	@test -f skills/jetredline/reading_order.py || (echo "FAIL: skills/jetredline/reading_order.py missing" && exit 1)
 	@test -f install.sh || (echo "FAIL: install.sh missing" && exit 1)
 	@test -f install.ps1 || (echo "FAIL: install.ps1 missing" && exit 1)
 	@test -f README.md || (echo "FAIL: README.md missing" && exit 1)

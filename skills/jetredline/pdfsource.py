@@ -66,6 +66,11 @@ try:
 except ImportError:  # standalone use
     textquality = None
 
+try:  # stored order on pages poppler's layout analysis shatters
+    import reading_order
+except ImportError:  # standalone use
+    reading_order = None
+
 __all__ = [
     "probe", "locate", "find", "extract", "compact",
     "page_count", "page_text", "score_page_text", "LocateResult",
@@ -129,7 +134,13 @@ def page_text(path: Path, page: int, ocr_fallback: bool = True) -> str:
     when there is not. Returns "" if neither is possible.
     """
     tools = _which("pdftotext", "pdftoppm", "tesseract")
-    if tools["pdftotext"]:
+    if tools["pdftotext"] and reading_order is not None:
+        got = reading_order.read_pages(path, page, page, timeout=120)
+        if got and got[0]:
+            txt = got[0][0].strip()
+            if len(txt) >= 20:
+                return txt
+    elif tools["pdftotext"]:
         p = _run([tools["pdftotext"], "-f", str(page), "-l", str(page),
                   str(path), "-"], timeout=120)
         if p:
@@ -498,6 +509,12 @@ def _all_pages_text(path: Path, first: int | None = None,
     tools = _which("pdftotext")
     if not tools["pdftotext"]:
         return []
+    if reading_order is not None:
+        got = reading_order.read_pages(path, first, last, timeout=600)
+        if got is None:
+            return []
+        start = first or 1
+        return [(start + i, c) for i, c in enumerate(got[0])]
     cmd = [tools["pdftotext"]]
     if first:
         cmd += ["-f", str(first)]
