@@ -109,11 +109,14 @@ This run could not reach the sources below, so the checks that depend on them fe
 ## Summary of Edits
 [Brief overview of the types and volume of changes]
 
-[Nonbreaking spaces — include this line only when the count is above zero, and only if --normalize-nbsp was NOT used:]
-**Nonbreaking spaces:** [N] ordinary spaces follow `¶`/`§`. Not redlined — a change bar on every citation would bury the substantive edits. Fix globally in Word: Find `¶ ` → Replace `¶^s`; Find `§ ` → Replace `§^s` (repeat for `¶¶ ` and `§§ `). `^s` is Word's nonbreaking-space code.
+[Nonbreaking spaces — include this line only when the case_law count from `apply_edits.py --count-nbsp` is above zero, and only if --normalize-nbsp was NOT used:]
+**Nonbreaking spaces:** [N] ordinary spaces follow `¶`/`§`. Not redlined — a change bar on every citation would bury the substantive edits. Fix globally in Word: Find `¶ ` → Replace `¶^s`; Find `§ ` → Replace `§^s` (repeat for `¶¶ ` and `§§ `). `^s` is Word's nonbreaking-space code. [If the record-citation line below also appears, add: "Fix the record citations first; the replace would otherwise give them a nonbreaking space."]
 
 [If --normalize-nbsp WAS used, replace the line above with:]
 **Nonbreaking spaces:** [N] ordinary spaces after `¶`/`§` were replaced with nonbreaking spaces (U+00A0) **without tracked changes** — typographic normalization, invisible in print, not shown as a revision.
+
+[Record citations — include this line only when the record_cites count (or nbsp_skipped_record_cites, if --normalize-nbsp was used) is above zero:]
+**Record citations:** [M] record citations have a space after `¶` (`R45:12:¶ 15`). N.D.R.App.P. 30(b)(1) takes none: `R45:12:¶15`. Not changed — delete the space in each.
 
 ## Fact Check
 

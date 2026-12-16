@@ -61,12 +61,15 @@ $VENV_PYTHON "$SKILL_DIR/apply_edits.py" --input <input.docx> --edits <TMPDIR>/e
 **Nonbreaking spaces.** The space after `¶`/`§` should be a nonbreaking space (U+00A0), but this is **never** proposed as a tracked change — a change bar on every citation drowns out the substantive edits. Two dispositions, in order of preference:
 
 1. **Default — report it.** Count the offending spaces in the extracted markdown and note them in the analysis document (see `references/analysis-template.md`, Summary of Edits). The user fixes them in Word with one find/replace.
-2. **On request only — normalize deterministically.** If the user asks for the nonbreaking spaces to be applied, add `--normalize-nbsp` to the 9b command. It rewrites the space after each `¶`/`§` **without tracked changes** (no change bars), leaves struck text alone, and is idempotent. Report the `nbsp_normalized` count from the summary in your Step 12 message — an untracked change must always be disclosed. Never pass this flag unprompted.
+2. **On request only — normalize deterministically.** If the user asks for the nonbreaking spaces to be applied, add `--normalize-nbsp` to the 9b command. It rewrites the space after each `¶`/`§` **without tracked changes** (no change bars), leaves struck text alone, and is idempotent. It skips record cites (below) and counts them as `nbsp_skipped_record_cites`. Report the `nbsp_normalized` count from the summary in your Step 12 message — an untracked change must always be disclosed. Never pass this flag unprompted.
 
-To count for disposition 1 (locale-proof — bracket expressions over multibyte characters are unreliable in BSD grep):
+**Record cites are the exception.** N.D.R.App.P. 30(b)(1) writes a record cite with **no** space after the `¶`: `(R156:12:¶3)`. A drafter's `R45:12:¶ 15` needs the space deleted, not made nonbreaking, so neither disposition touches it: both count it separately as `record_cites`, and the analysis document reports it on its own line. Deleting it changes what the page looks like, so it is never applied untracked.
+
+To count for disposition 1 (one shared detector with `--normalize-nbsp`, so the two cannot disagree):
 ```bash
-$VENV_PYTHON -c "import re,sys; print(len(re.findall(r'[¶§]{1,2} ', open(sys.argv[1]).read())))" <TMPDIR>/<draft>.md
+$VENV_PYTHON "$SKILL_DIR/apply_edits.py" --count-nbsp <TMPDIR>/<draft>.md
 ```
+It prints `{"case_law": N, "record_cites": M}`: `case_law` feeds the nonbreaking-space line, `record_cites` the record-citation line.
 
 The script operates directly on the .docx ZIP archive — no unpack/pack pipeline, no dependency on the docx plugin. It:
 - Reads document.xml from the original ZIP
@@ -85,6 +88,7 @@ Parse the JSON summary `apply_edits.py` prints on stdout. Its keys:
 | `edits_total` | number of edits in the file |
 | `edits_applied` / `edits_partial` / `edits_skipped` / `edits_failed` | counts by outcome |
 | `nbsp_normalized` | spaces rewritten by `--normalize-nbsp` (0 without the flag) |
+| `nbsp_skipped_record_cites` | record-cite spaces `--normalize-nbsp` left alone (0 without the flag); report them on the record-citation line |
 | `edit_results` | one object per edit, in input order |
 
 Each `edit_results[]` object has `edit_index` (0-based position in the run), `status` (`ok` / `partial` / `skipped` / `error`), a `message` when there is something to report, `matches` when the `old` span occurred more than once in its paragraph, `para_found` when the edit landed in a paragraph other than the one its `para` named, and, when more than one edits file was given, `source` and `source_index`. With the 9b command's stdout redirected to a file, a one-line check:

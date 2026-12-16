@@ -223,6 +223,55 @@ def test_nbsp_skips_record_cites(tmp_path):
     proc, summary, output = run_apply_edits(
         tmp_path, docx, [], extra_args=["--normalize-nbsp"])
     assert summary["nbsp_normalized"] == 0, summary
+    assert summary["nbsp_skipped_record_cites"] == 0, summary
+
+
+def test_nbsp_does_not_entrench_spaced_record_cite(tmp_path):
+    """R45:12:¶ 15 is wrong under Rule 30; the fix is deletion, so the
+    normalizer must leave the ordinary space for the reviewer, not make it
+    nonbreaking.  A case-law ¶ in the same paragraph is still normalized."""
+    body = (
+        '<w:p><w:r><w:t xml:space="preserve">(R45:12:¶ 15; '
+        'CV-0012 R19:2:¶¶ 7-14). See 2024 ND 156, ¶ 12.</w:t></w:r></w:p>'
+    )
+    docx = make_docx(tmp_path, body)
+    proc, summary, output = run_apply_edits(
+        tmp_path, docx, [], extra_args=["--normalize-nbsp"])
+    assert summary["nbsp_normalized"] == 1, summary
+    assert summary["nbsp_skipped_record_cites"] == 2, summary
+    doc = _doc_text(output)
+    assert "R45:12:¶ 15" in doc
+    assert "R19:2:¶¶ 7-14" in doc
+    assert f"156, ¶{NBSP}12" in doc
+
+
+def test_nbsp_record_cite_split_across_runs(tmp_path):
+    """The record-cite guard works over the paragraph's joined text."""
+    body = (
+        '<w:p><w:r><w:t>(R45:12:</w:t></w:r>'
+        '<w:r><w:t xml:space="preserve">¶ 15)</w:t></w:r></w:p>'
+    )
+    docx = make_docx(tmp_path, body)
+    proc, summary, output = run_apply_edits(
+        tmp_path, docx, [], extra_args=["--normalize-nbsp"])
+    assert summary["nbsp_normalized"] == 0, summary
+    assert summary["nbsp_skipped_record_cites"] == 1, summary
+    assert NBSP not in _doc_text(output)
+
+
+def test_count_nbsp_classifies(tmp_path):
+    md = tmp_path / "draft.md"
+    md.write_text(
+        "¶ 3 The court found (R45:12:¶ 15; R46:2:¶8). "
+        f"See 2024 ND 156, ¶ 12; N.D.C.C. § 1-02-02; ¶{NBSP}4; "
+        f"(R47:1:¶{NBSP}2).\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(APPLY_EDITS), "--count-nbsp", str(md)],
+        capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    # case law: "¶ 3", "¶ 12", "§ 1-02-02"; record: "R45...¶ 15", "R47...¶ 2"
+    assert json.loads(proc.stdout) == {"case_law": 3, "record_cites": 2}
 
 
 def test_repeated_old_span_reports_match_count(tmp_path):

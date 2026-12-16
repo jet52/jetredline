@@ -13,6 +13,7 @@ Requires only defusedxml beyond the standard library.
 Usage:
     python apply_edits.py --input <original.docx> --edits <edits.json> \
         --output <output.docx> [--author "Claude"] [--normalize-nbsp]
+    python apply_edits.py --count-nbsp <draft.md>
 
     --edits takes one or more files; they are applied in the order given, as
     one run.  Each result then carries "source" (the file) and "source_index"
@@ -78,6 +79,11 @@ Typographic normalization:
     --normalize-nbsp replaces the ordinary space after each ¶/§ with U+00A0
     WITHOUT tracked changes, so it adds no change bars.  Off by default; the
     count is reported as "nbsp_normalized" and must be disclosed to the user.
+    It skips the space after the ¶ of an N.D.R.App.P. 30 record cite
+    (R45:12:¶ 15): the rule takes no space there, so the fix is deletion, not
+    a nonbreaking space.  Those are counted as "nbsp_skipped_record_cites".
+    --count-nbsp <file> prints {"case_law": N, "record_cites": M} for the
+    extracted draft text, for the report-only disposition.
 
 For "comment" edits:
     - "anchor" is the text the comment attaches to.
@@ -621,11 +627,34 @@ def _strip_extraction_markers(dom, edit):
 # Nonbreaking-space normalization (untracked)
 # ---------------------------------------------------------------------------
 
-# One or two ¶/§ symbols followed by a single ordinary space.  Record cites
-# under N.D.R.App.P. 30 take no space at all (R45:12:¶15), so they never match.
+# One or two ¶/§ symbols followed by a single ordinary space.
 _NBSP_AFTER_SYMBOL = re.compile("[¶§]{1,2}( )")
 
+# A record cite under N.D.R.App.P. 30(b)(1) takes NO space after the ¶
+# (R156:12:¶3).  A drafter's R45:12:¶ 15 is wrong, and giving it a
+# nonbreaking space would entrench the error: the fix is deletion.  Group 1 is
+# the space (ordinary or nonbreaking) after the ¶.  The case prefix of a
+# multi-record cite (54-2020-CV-00012 R19:2, CV-0012 R19:2) precedes the R and
+# does not matter here.
+_RECORD_CITE_PILCROW_SPACE = re.compile(
+    r"\bR\d+:\d+(?:[-\u2013]\d+)?:[ \u00a0]?¶{1,2}([ \u00a0])")
+
 NBSP = " "
+
+
+def nbsp_targets(text):
+    """Classify the spaces after ¶/§ in text.
+
+    Returns (case_law, record_cites): case_law is the offsets of ordinary
+    spaces that should become U+00A0; record_cites is the offsets of spaces
+    (ordinary or nonbreaking) after the ¶ of a Rule 30 record cite, which
+    should be deleted instead.  Offsets point at the space itself.
+    """
+    record = [m.start(1) for m in _RECORD_CITE_PILCROW_SPACE.finditer(text)]
+    skip = set(record)
+    case_law = [m.start(1) for m in _NBSP_AFTER_SYMBOL.finditer(text)
+                if m.start(1) not in skip]
+    return case_law, record
 
 
 def _text_node_data(elem):
@@ -651,9 +680,14 @@ def normalize_nbsp(dom):
     over the concatenated text stay valid while replacing.  An already-correct
     U+00A0 does not match the pattern, making this idempotent.
 
-    Returns the number of spaces replaced.
+    The space after the ¶ of a Rule 30 record cite (R45:12:¶ 15) is left
+    alone: the rule takes no space there, so the fix is deletion, which is
+    reported, never applied silently.
+
+    Returns (replaced, record_cite_spaces_skipped).
     """
     replaced = 0
+    skipped = 0
     for para in dom.getElementsByTagName("w:p"):
         spans = []       # [element, text, start, end]
         offset = 0
@@ -666,7 +700,8 @@ def normalize_nbsp(dom):
             continue
 
         full = "".join(s[1] for s in spans)
-        positions = [m.start(1) for m in _NBSP_AFTER_SYMBOL.finditer(full)]
+        positions, record = nbsp_targets(full)
+        skipped += len(record)
         if not positions:
             continue
 
@@ -691,7 +726,29 @@ def normalize_nbsp(dom):
             elem.appendChild(dom.createTextNode(new_data))
             spans[idx][1] = new_data
 
-    return replaced
+    return replaced, skipped
+
+
+def count_nbsp_main(argv):
+    """--count-nbsp <file>: classify ¶/§ spaces in extracted draft text."""
+    parser = argparse.ArgumentParser(
+        prog="apply_edits.py --count-nbsp",
+        description=(
+            "Count the spaces after ¶/§ in a text file (the extracted "
+            "draft markdown): case_law = ordinary spaces that should be "
+            "nonbreaking; record_cites = spaces after the ¶ of an "
+            "N.D.R.App.P. 30 record cite, which take no space at all."
+        ),
+    )
+    parser.add_argument("path")
+    args = parser.parse_args(argv)
+    try:
+        text = Path(args.path).read_text(encoding="utf-8")
+    except OSError as e:
+        _die(f"Cannot read {args.path}: {e}")
+    case_law, record = nbsp_targets(text)
+    print(json.dumps({"case_law": len(case_law),
+                      "record_cites": len(record)}))
 
 
 # ---------------------------------------------------------------------------
@@ -1372,6 +1429,10 @@ def _die(message):
 
 
 def main():
+    if sys.argv[1:2] == ["--count-nbsp"]:
+        count_nbsp_main(sys.argv[2:])
+        return
+
     parser = argparse.ArgumentParser(
         description="Apply batch edits to a .docx file as tracked changes"
     )
@@ -1524,7 +1585,8 @@ def main():
     # Typographic normalization (untracked) — runs after the edits so newly
     # inserted text is normalized too
     # ------------------------------------------------------------------
-    nbsp_normalized = normalize_nbsp(doc_dom) if args.normalize_nbsp else 0
+    nbsp_normalized, nbsp_skipped_record_cites = (
+        normalize_nbsp(doc_dom) if args.normalize_nbsp else (0, 0))
 
     # ------------------------------------------------------------------
     # Build output ZIP
@@ -1580,6 +1642,7 @@ def main():
             1 for r in results if r["status"] == "error"
         ),
         "nbsp_normalized": nbsp_normalized,
+        "nbsp_skipped_record_cites": nbsp_skipped_record_cites,
         "edit_results": results,
     }
 
