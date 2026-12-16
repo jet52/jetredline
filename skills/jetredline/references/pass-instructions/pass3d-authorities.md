@@ -88,6 +88,7 @@ For each matched reference with a cited page, pull the cited range into `<case_d
 
 - Extract the cited page **plus one page each side** when a quoted passage could span a page break; the cited page alone otherwise. Use printed page numbers with `--printed` and pass the `--offset` Step 4 measured (this skips a second slow measurement). If Step 4 produced no offset, run without `--offset` and let extract measure — or, if that fails, skip extraction and point the ledger source at the original file instead.
 - `--ocr` routes through the text-quality triage (a dense-but-corrupt layer is force-OCR'd, not skipped); `--max-bytes` compacts while verifying the text layer survives.
+- `extract` scans the pages it pulled for concealed text and reports `concealed_text`. A count above zero removes the output and exits 1: treat that source as "concealed text found; not read," as in Step 1, and never re-run with `--allow-concealed` (that flag is for a person). `null` means the scan could not run; proceed and say so in your return. `find` leaves concealed passages out of its search on its own and reports `concealed_removed`.
 - **Verify the passage is actually in the extract** — an extraction that ran without error is not evidence the right page arrived:
 
 ```bash

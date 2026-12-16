@@ -45,7 +45,17 @@ CLI::
     pdfsource.py locate  FILE [--sample N] [--json]
     pdfsource.py find    FILE --text "passage" [--pages A-B] [--max-hits N]
     pdfsource.py extract FILE --pages 1522-1523 [--printed] [-o OUT]
-                              [--ocr] [--max-bytes N]
+                              [--ocr] [--max-bytes N] [--allow-concealed]
+
+**Text a reader of the page cannot see stays out.** ``find`` and ``extract``
+run the concealed-text scan (hidden_scan.py; needs PyMuPDF) over exactly the
+pages they touch, copied to a scratch file, so a 1,600-page volume is not
+scanned whole for a ten-page search. ``find`` removes concealed passages from
+the page text before scoring, so no snippet can carry one. ``extract``
+refuses to leave behind a PDF whose pages hold concealed text: the extracted
+file is what a pass reads next, and its text layer cannot be redacted in
+place. ``--allow-concealed`` keeps it for a person to examine. Neither ever
+prints the concealed text.
     pdfsource.py compact FILE -o OUT [--max-bytes N]
 """
 
@@ -70,6 +80,13 @@ try:  # stored order on pages poppler's layout analysis shatters
     import reading_order
 except ImportError:  # standalone use
     reading_order = None
+
+try:  # concealed-text scan; absent PyMuPDF the scan reports itself unrun
+    import hidden_scan
+    import hidden_text
+except ImportError:  # standalone use
+    hidden_scan = None
+    hidden_text = None
 
 __all__ = [
     "probe", "locate", "find", "extract", "compact",
@@ -562,6 +579,7 @@ def find(path: Path, text: str, first: int | None = None,
             res["notes"].append(
                 "text layer thin or missing and range too large to OCR here; "
                 "extract the target range with --ocr first")
+    pages = _withhold_concealed(path, first, last, pages, res)
     for pg, txt in pages:
         s = score_page_text(text, txt)
         if s and s["score"] >= min_score:
@@ -579,7 +597,8 @@ def find(path: Path, text: str, first: int | None = None,
 
 def extract(path: Path, first: int, last: int, out: Path,
             printed: bool = False, offset: int | None = None,
-            ocr: bool = False, max_bytes: int | None = None) -> dict:
+            ocr: bool = False, max_bytes: int | None = None,
+            allow_concealed: bool = False) -> dict:
     """Pull a page range into a standalone PDF.
 
     ``first``/``last`` are PDF pages unless ``printed`` is set, in which case
@@ -587,7 +606,9 @@ def extract(path: Path, first: int, last: int, out: Path,
     by :func:`locate` when not supplied).
 
     Tries qpdf, then poppler's pdfseparate/pdfunite. Optionally OCRs the result
-    and compacts it to ``max_bytes``.
+    and compacts it to ``max_bytes``. Then scans the result for concealed
+    text: ``concealed_text`` is the count (None when the scan could not run),
+    and a nonzero count removes the output unless ``allow_concealed``.
     """
     path, out = Path(path), Path(out)
     info: dict = {"source": str(path), "output": str(out), "ok": False,
@@ -614,13 +635,62 @@ def extract(path: Path, first: int, last: int, out: Path,
     info["pdf_range"] = [first, last]
     out.parent.mkdir(parents=True, exist_ok=True)
 
+    info["method"] = _copy_pages(path, first, last, out)
+    info["ok"] = info["method"] is not None
+    if info["method"] == "poppler":
+        info["notes"].append("qpdf unavailable or refused the "
+                             "file; used pdfseparate/pdfunite")
+    if not info["ok"]:
+        info["notes"].append("no extraction tool succeeded")
+        return info
+
+    if ocr:
+        info["notes"].append(_ocr_in_place(out))
+    if max_bytes and out.stat().st_size > max_bytes:
+        c = compact(out, out, max_bytes=max_bytes)
+        info["notes"].append(c["note"])
+
+    # Scan the file as it will be read: after OCR and compaction.
+    concealed, scanned_page, why = _concealed_counts(out)
+    info["concealed_text"] = concealed
+    if concealed is None:
+        info["notes"].append(f"not scanned for concealed text: {why}")
+    elif concealed and not allow_concealed:
+        out.unlink(missing_ok=True)
+        info["ok"] = False
+        info["notes"].append(
+            f"{concealed} concealed passage(s) (text a reader of the page "
+            f"cannot see) on the extracted pages; output removed. Do not "
+            f"read this source: report it, and leave its references "
+            f"unverified. A person can run hidden_scan.py on the source, or "
+            f"re-extract with --allow-concealed to examine it.")
+        return info
+    elif concealed:
+        info["notes"].append(
+            f"{concealed} concealed passage(s) on the extracted pages; kept "
+            f"because --allow-concealed was given. Do not pass this file to "
+            f"a model.")
+    if scanned_page:
+        info["notes"].append(
+            f"{scanned_page} passage(s) of OCR text with nothing visible "
+            f"beneath it (usually a faint stretch of a scan); the PDF's text "
+            f"layer still carries them")
+    info["bytes"] = out.stat().st_size
+    return info
+
+
+def _copy_pages(path: Path, first: int, last: int, out: Path) -> str | None:
+    """Copy PDF pages ``first``–``last`` into ``out``.
+
+    Returns the method that worked ("qpdf" or "poppler"), or None.
+    """
     tools = _which("qpdf", "pdfseparate", "pdfunite")
     if tools["qpdf"]:
         p = _run([tools["qpdf"], "--empty", "--pages", str(path),
                   f"{first}-{last}", "--", str(out)], timeout=600)
         if p and out.exists() and out.stat().st_size > 0:
-            info["ok"], info["method"] = True, "qpdf"
-    if not info["ok"] and tools["pdfseparate"] and tools["pdfunite"]:
+            return "qpdf"
+    if tools["pdfseparate"] and tools["pdfunite"]:
         # The >2GB / damaged path: poppler reads what qpdf refuses.
         with tempfile.TemporaryDirectory() as td:
             pat = str(Path(td) / "pg-%d.pdf")
@@ -632,20 +702,78 @@ def extract(path: Path, first: int, last: int, out: Path,
                 p = _run([tools["pdfunite"], *map(str, parts), str(out)],
                          timeout=600)
                 if p and out.exists() and out.stat().st_size > 0:
-                    info["ok"], info["method"] = True, "poppler"
-                    info["notes"].append("qpdf unavailable or refused the "
-                                         "file; used pdfseparate/pdfunite")
-    if not info["ok"]:
-        info["notes"].append("no extraction tool succeeded")
-        return info
+                    return "poppler"
+    return None
 
-    if ocr:
-        info["notes"].append(_ocr_in_place(out))
-    if max_bytes and out.stat().st_size > max_bytes:
-        c = compact(out, out, max_bytes=max_bytes)
-        info["notes"].append(c["note"])
-    info["bytes"] = out.stat().st_size
-    return info
+
+# ---------------------------------------------------------------------------
+# concealed text
+# ---------------------------------------------------------------------------
+
+def _scan_pages(path: Path, first: int | None = None,
+                last: int | None = None):
+    """The concealed-text review of pages ``first``–``last`` of ``path``.
+
+    A range is copied to a scratch file and scanned there, so the cost
+    follows the pages touched, not the size of the volume. Returns
+    ``(record, review)``, or ``(None, None)`` when the scanner is not
+    installed. The record carries the concealed text itself: never print it.
+    """
+    if hidden_scan is None:
+        return None, None
+    total = page_count(path)
+    if (first or last) and total and ((first or 1) > 1 or
+                                      (last or total) < total):
+        with tempfile.TemporaryDirectory() as td:
+            part = Path(td) / "range.pdf"
+            if _copy_pages(path, first or 1, last or total, part):
+                return hidden_scan.scan_pdf(part)
+    return hidden_scan.scan_pdf(path)
+
+
+def _concealed_counts(path: Path, first: int | None = None,
+                      last: int | None = None):
+    """(concealed, scanned_page, reason) for pages of ``path``.
+
+    ``concealed`` is None when the scan could not run; ``reason`` says why.
+    """
+    record, review = _scan_pages(path, first, last)
+    if record is None:
+        return None, 0, "hidden_scan.py unavailable"
+    if not record.get("scanned"):
+        return None, 0, record.get("coverage_line") or "scan did not run"
+    concealed, scanned_page = hidden_scan.count_kinds(record.get("findings"))
+    return concealed, scanned_page, ""
+
+
+def _withhold_concealed(path: Path, first: int | None, last: int | None,
+                        pages: list[tuple[int, str]], res: dict):
+    """``pages`` with concealed passages removed from each page's text.
+
+    Sets ``res["concealed_removed"]`` (None when the scan could not run) and
+    adds a note. Everything a reader of the page cannot see is withheld,
+    including OCR text over a faint stretch of a scan, as the sidecars do.
+    """
+    record, review = _scan_pages(path, first, last)
+    if record is None or not record.get("scanned"):
+        res["concealed_removed"] = None
+        res["notes"].append(
+            "not scanned for concealed text: " + (
+                "hidden_scan.py unavailable" if record is None else
+                (record.get("coverage_line") or "scan did not run")))
+        return pages
+    removed = 0
+    cleaned = []
+    for pg, txt in pages:
+        new, n = hidden_text.redact_concealed(txt, review)
+        removed += n
+        cleaned.append((pg, new))
+    res["concealed_removed"] = removed
+    if removed:
+        res["notes"].append(
+            f"{removed} passage(s) not visible on the page were left out of "
+            f"the search (run hidden_scan.py to report them)")
+    return cleaned
 
 
 def _ocr_in_place(pdf: Path) -> str:
@@ -767,6 +895,9 @@ def main() -> int:
     p_ex.add_argument("-o", "--output", required=True, type=Path)
     p_ex.add_argument("--ocr", action="store_true")
     p_ex.add_argument("--max-bytes", type=int)
+    p_ex.add_argument("--allow-concealed", action="store_true",
+                      help="keep the output even when its pages hold "
+                           "concealed text (for a person to examine)")
     p_ex.add_argument("--json", action="store_true")
 
     p_c = sub.add_parser("compact", help="shrink a PDF toward a size budget")
@@ -837,7 +968,8 @@ def main() -> int:
     if a.cmd == "extract":
         first, last = a.pages
         r = extract(a.file, first, last, a.output, printed=a.printed,
-                    offset=a.offset, ocr=a.ocr, max_bytes=a.max_bytes)
+                    offset=a.offset, ocr=a.ocr, max_bytes=a.max_bytes,
+                    allow_concealed=a.allow_concealed)
         if a.json:
             print(json.dumps(r, indent=2))
         else:
