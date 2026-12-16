@@ -9,3 +9,8 @@
 N\.D\.R\.App\.P\. 2\.2 . Termination of Parental Rights
 Except for an appeal in a termination of parental rights proceeding
 \| Termination of parental rights \| 30 days
+
+# N.D.R.App.P. 30(b)(1)'s own example of a multi-record citation prefix,
+# verbatim from the rule text (ndlaw corpus, 2026-12-16). It names no case;
+# cited in apply_edits.py's record-cite comment. Exact string only.
+54-2020-CV-00012
