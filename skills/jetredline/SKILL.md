@@ -1,6 +1,6 @@
 ---
 name: jetredline
-version: 4.35.0
+version: 4.36.0
 description: "Appellate judicial opinion and bench memo editor and proofreader. Produces a Word document (.docx) with tracked changes showing proposed edits, plus a separate analysis document with explanations. Use when the user provides a draft judicial opinion, court order, bench memo, or legal memorandum for editing, proofreading, or style review. Triggers: edit opinion, proofread opinion, review draft opinion, judicial writing review, court opinion edit, redline opinion, edit draft order, appellate opinion editing, edit memo, edit bench memo, proofread memo, review bench memo, jetredline, redline this draft, redline this opinion, redline this memo, redline this order. Applies Garner's Redbook, Bluebook citation format, and style preferences drawn from opinions issued by the North Dakota Supreme Court within the last ten years, Guberman's Point Taken, and Justices Gorsuch, Kagan, and Thomas. Defers to the author's own my-writing-voice.md file when one is present."
 ---
 
@@ -54,7 +54,7 @@ Do not ask the user which mode to use — sense it from your available tools.
 
 ### Step 0.0: Model Gate (run before anything else)
 
-jetredline's reliability was measured on Opus-class models. On this workload — citation verification, quotation accuracy, record fact-checking — Sonnet- and Haiku-class models miss materially more errors, and the miss is silent: the report still comes out looking complete. Confirm the runtime model before starting any pass.
+jetredline's reliability was measured on Opus-class models. On this workload — citation verification, quotation accuracy, record fact-checking — Sonnet- and Haiku-class models, and models from other vendors, miss materially more errors, and the miss is silent: the report still comes out looking complete. Confirm the runtime model before starting any pass, and make the warning impossible to miss — but never block on it.
 
 **CLI mode:**
 
@@ -70,19 +70,19 @@ Stdlib only — run it on system `python3`, before the bootstrap. It prints one 
   python3 "${CLAUDE_SKILL_DIR}/check_model.py" --model claude-opus-5
   ```
   If it still reports `unknown`, treat it as `warn`.
-- **`warn`** — a Sonnet- or Haiku-class model, or any model name the gate does not recognize. **Stop. Run no pass, create no temp directory, read no draft, until the user answers.**
+- **`warn`** — a Sonnet- or Haiku-class model, a non-Anthropic model, or any model name the gate does not recognize. **Warn prominently and keep going.** Never stop, never ask, never wait for an answer: the run continues on this model.
 
-**On `warn`, ask with `AskUserQuestion`.** Do not pose it rhetorically and proceed, and do not decide for the user that Opus-class "is probably fine either way."
+**On `warn`, put this warning in the chat at once, as its own message, before any other work — in capitals, word for word except for the model id, so the user sees it while the run continues:**
 
-- **Question:** "jetredline is running on `<model>`. We strongly recommend Opus for this work — reliability testing shows Opus-class models catch materially more citation and record-fact errors on this workload. How would you like to proceed?"
-- **Header:** "Model"
-- **Options:**
-  1. **Switch to Opus (recommended)** — End here, having done no work. Tell the user to run `/model opus` (or restart with `claude --model opus`) and re-invoke jetredline.
-  2. **Continue on `<model>`** — Run the full review now, with the reduced-reliability caveat recorded in the outputs. **Supported, not a defect:** Opus is not on every plan, and a review on this model is still worth having — it simply carries a higher miss rate, which the outputs will say.
+> **⚠ WARNING: JETREDLINE IS RUNNING ON `<model>`, NOT AN OPUS- OR FABLE-CLASS MODEL. ITS RELIABILITY TESTING IS BASED ON OPUS-CLASS MODELS; THIS REVIEW WILL MISS MORE CITATION, QUOTATION, AND RECORD-FACT ERRORS, AND A CLEAN SECTION PROVES LESS. VERIFY EVERY FINDING WITH EXTRA CARE. TO SWITCH, STOP THIS RUN AND RESTART WITH `claude --model opus`. CONTINUING NOW.**
 
-If the user proceeds, carry it forward in exactly two places: one clause in the Step 0.6 announcement ("running on `<model>`, outside jetredline's validated set — verify citation and fact findings with extra care"), and the **⚠ Reduced-Reliability Model** section of the analysis document (see Output Format). Do not repeat the warning in every pass or in every finding.
+Then carry it forward in exactly three places, and nowhere else (not in every pass, not in every finding):
 
-**Where `AskUserQuestion` is unavailable — Web mode, headless `claude -p`, and audit mode — never block.** State the warning once in text and run the full review anyway. A caller that cannot answer a question must still get its results. In audit mode, report it instead as one line under `### Coverage` in Part 2, e.g. `Model: claude-sonnet-5 — outside jetredline's validated Opus-class set; findings below carry a higher miss rate.` In Web mode, where no script can run, classify from your own identity: Opus, Fable, or Mythos → say nothing; anything else → state the caveat.
+1. One clause in the Step 0.6 announcement: "running on `<model>`, outside jetredline's validated set — verify citation and fact findings with extra care."
+2. The **⚠ Reduced-Reliability Model** section of the analysis document (see Output Format).
+3. The first line of the Step 12 summary, in capitals: **⚠ THIS REVIEW RAN ON `<model>`, OUTSIDE JETREDLINE'S VALIDATED OPUS/FABLE SET — VERIFY ITS FINDINGS WITH EXTRA CARE.**
+
+The same applies in every mode. In audit mode, report it instead as one line under `### Coverage` in Part 2, e.g. `Model: claude-sonnet-5 — outside jetredline's validated Opus-class set; findings below carry a higher miss rate.` In Web mode, where no script can run, classify from your own identity: Opus, Fable, or Mythos → say nothing; anything else → give the capitalized warning above and continue.
 
 ### Step 0: Initialize and Scan Working Directory
 
@@ -199,7 +199,7 @@ If the user did specify a preference, honor it:
 
 **When the Step 0 source preflight warned,** add one line per warning after the deliverables, before the "narrower next time" line — what is out of reach, what that costs this run, and the fix — e.g.:
 
-> ⚠ **`ndlaw.org` is blocked by this session's network policy.** ND opinion text for the citation review will be scribed through the model instead (slower, and it costs tokens). To fix: add `ndlaw.org` and `*.ndlaw.org` to the egress allowlist and start a new session.
+> ⚠ **`ndlaw.org` is blocked by this session's network policy.** The citation review will show ND opinions as links, without their text. To fix: add `ndlaw.org` and `*.ndlaw.org` to the egress allowlist and start a new session.
 
 **Scope-keyword map (only when the user *volunteered* a narrower scope in their invocation).** Do not prompt for this; apply it only when the user's own words signal a narrower intent. Map their words to passes and run only those, plus the always-on jurisdictional check (Pass 1):
 
@@ -294,7 +294,7 @@ Exit 1 means no hits (pass nothing); exit 2 means a bad pattern or unreadable fi
     ```bash
     $VENV_PYTHON "${CLAUDE_SKILL_DIR}/ndlaw_export.py" --opinion <opinion_md_path> --sources-dir <TMPDIR>/sources --meta-out <TMPDIR>/sources.json
     ```
-    It picks its own backend (local `opinions.db`, `NDLAW_URL`, else the public `https://ndlaw.org/mcp` — no credentials; do not hunt for MCP config). Exit 2 = no backend reachable (almost always an egress allowlist missing `ndlaw.org`): fall back to **one scribe subagent** (Agent tool, `model: haiku`) riding the in-context ndlaw MCP tools, as the reference specifies — opinion text never passes through main context. If that is impossible too, fall through, but render **⚠ Authority Text Not Refreshed** in the analysis document and say so in Step 12. Never stall here.
+    It picks its own backend (local `opinions.db`, `NDLAW_URL`, else the public `https://ndlaw.org/mcp` — no credentials; do not hunt for MCP config). Exit 2 = no backend reachable (almost always an egress allowlist missing `ndlaw.org`): fall back to **links only**: one `verify_citation` call per ND case through the in-context ndlaw MCP tools, writing case names and direct URLs to `sources.json` and no text, as the reference specifies. Never copy opinion text through a model. Either way, render **⚠ Authority Text Not Refreshed** in the analysis document and say so in Step 12. Never stall here.
 
     **11b. Generate the page.** Derive `<TMPDIR>/via.json` (each citation's Pass 3B **Via** tier) from the Pass 3B results file, never by hand, then build the page:
     ```bash

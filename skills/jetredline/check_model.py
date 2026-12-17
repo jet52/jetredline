@@ -9,8 +9,8 @@ string in here skill-agnostic.
 Why: these skills' reliability was measured on Opus-class models. Sonnet- and
 Haiku-class models miss citation, quotation, and record-fact errors on this
 workload at a materially higher rate, and the failure is silent — the report
-still looks complete. The calling skill therefore requires an explicit human
-decision before running on a model outside the allow-list.
+still looks complete. The calling skill decides what a `warn` does (a loud
+warning and continue, or a question to the user); this script only reports.
 
 Detection is deterministic where it can be: the runtime model is read from the
 live session transcript (the `model` field of the most recent assistant
@@ -59,9 +59,8 @@ WEAK_FAMILIES = ("sonnet", "haiku")
 
 WARN_TEXT = (
     "This skill strongly recommends an Opus-class model — its reliability "
-    "testing is based on one. Do not start any pass until the user has "
-    "chosen whether to continue on this model; running here is supported, "
-    "just less reliable. See Step 0.0 in the skill's SKILL.md."
+    "testing is based on one. Running here is supported, just less "
+    "reliable. Step 0.0 in the skill's SKILL.md says what to do now."
 )
 
 # Strips a context-window suffix (claude-opus-5[1m]) and a provider prefix
@@ -79,10 +78,15 @@ def find_transcript(session_id: str):
     """
     if not session_id:
         return None
-    matches = glob(
-        os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl")
-    )
-    return Path(matches[0]) if matches else None
+    # CLAUDE_CONFIG_DIR moves the transcripts (a second account, an eval
+    # harness); look there first, then in the default home.
+    roots = [os.environ.get("CLAUDE_CONFIG_DIR"), "~/.claude"]
+    for root in filter(None, roots):
+        matches = glob(os.path.join(
+            os.path.expanduser(root), "projects", "*", f"{session_id}.jsonl"))
+        if matches:
+            return Path(matches[0])
+    return None
 
 
 def _tail_lines(path, chunk_size=131072, max_bytes=8 * 1024 * 1024):

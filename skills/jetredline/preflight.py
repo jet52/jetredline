@@ -3,8 +3,8 @@
 
 A sandboxed session (Claude Cowork, the Claude Code sandbox) sends all egress
 through a filtering proxy with a domain allowlist. A host missing from that
-list does not fail loudly: the scripts degrade to a weaker source -- ndlaw
-text scribed through the model, an ND opinion left on its search URL, a
+list does not fail loudly: the scripts degrade to a weaker source -- ND
+opinions shown as links without their text, an ND opinion left on its search URL, a
 statute with no text -- and nothing says so until the end of the run, if
 then. This script finds that out up front, so the run announcement and the
 analysis document can say which sources were out of reach.
@@ -58,9 +58,8 @@ USREPORTS_FILE = SKILL_DIR / "usreports_pdf.py"
 
 NDLAW_URL = "https://ndlaw.org/mcp"
 NDLAW_ENTRIES = "`ndlaw.org` and `*.ndlaw.org`"
-NDLAW_LOSS = ("ND opinion text for the citation-review page will be scribed "
-              "through the model instead (about 15k tokens and 2 minutes per "
-              "opinion), or left to cached copies")
+NDLAW_LOSS = ("the citation-review page will show ND opinions as links, "
+              "without their text")
 
 # Registry entries that serve only out-of-state citations. Probed with --all;
 # otherwise a Cowork allowlist built for ND work would warn on every run.

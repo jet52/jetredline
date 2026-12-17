@@ -195,7 +195,9 @@ def test_cli_ok_exits_zero_and_prints_one_line(tmp_path):
     )
 
 
-def test_cli_warn_exits_two_and_says_do_not_start(tmp_path):
+def test_cli_warn_exits_two_and_defers_to_skill(tmp_path):
+    """The script reports; the calling skill decides whether a warn blocks.
+    Its text must not order a stop (jetredline warns and continues)."""
     path = transcript(tmp_path, assistant("claude-sonnet-5"))
     res = run("--transcript", str(path))
     assert res.returncode == 2
@@ -203,7 +205,8 @@ def test_cli_warn_exits_two_and_says_do_not_start(tmp_path):
         "MODEL_GATE: warn model=claude-sonnet-5 tier=sonnet source=transcript"
     )
     assert "strongly recommends an Opus-class model" in res.stdout
-    assert "Do not start any pass" in res.stdout
+    assert "Do not start any pass" not in res.stdout
+    assert "Step 0.0" in res.stdout
 
 
 def test_cli_self_report_override(tmp_path):
@@ -239,3 +242,15 @@ def test_user_facing_strings_name_no_skill():
     with cmp, so nothing it prints may name one particular skill."""
     assert "jetredline" not in check_model.WARN_TEXT
     assert "jetmemo" not in check_model.WARN_TEXT
+
+
+def test_find_transcript_honors_claude_config_dir(tmp_path, monkeypatch):
+    """An eval harness or a second account sets CLAUDE_CONFIG_DIR; the
+    transcript lives under it, not under ~/.claude."""
+    sid = "11111111-2222-3333-4444-555555555555"
+    proj = tmp_path / "cfg" / "projects" / "-some-workdir"
+    proj.mkdir(parents=True)
+    (proj / f"{sid}.jsonl").write_text(assistant("claude-opus-5") + "\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert check_model.find_transcript(sid) == proj / f"{sid}.jsonl"

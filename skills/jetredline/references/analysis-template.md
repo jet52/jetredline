@@ -69,7 +69,13 @@ One or more provided source files could not be fully read. Fact-check and brief-
 **Inputs ingested: N of M.**
 ```
 
-**Authority-text warning (conditional — render whenever Step 11a reached neither the ndlaw corpus nor the MCP connection).** Place it with the other warnings near the top. Omit it entirely when the refresh succeeded:
+**Authority-text warning (conditional — render whenever Step 11a could not export ND opinion text from the ndlaw corpus).** Place it with the other warnings near the top. Omit it entirely when the export succeeded. Use the first form when the link-only fallback ran (the MCP tools answered), the second when neither the corpus nor the MCP connection was reachable:
+
+```
+## ⚠ Authority Text Not Refreshed
+
+The ndlaw corpus could not be reached from this run's sandbox, so the citation review page shows cited North Dakota opinions as links, without their text. Citation and quotation checks used the ndlaw tools directly and are not affected; open each link to read the authority. Adding `ndlaw.org` to the sandbox's network allowlist restores the text.
+```
 
 ```
 ## ⚠ Authority Text Not Refreshed
@@ -77,7 +83,7 @@ One or more provided source files could not be fully read. Fact-check and brief-
 The ndlaw corpus was not reachable for this run, so cited North Dakota authorities were checked against copies fetched from the web, where one could be fetched at all. The corpus carries corrections to opinion text that those copies lack. **Quotation and citation findings below are weaker than usual in both directions** — an unverified quotation may be accurate, and a verified one may rest on superseded text. Re-run with the corpus reachable to settle them.
 ```
 
-**Reduced-reliability model warning (conditional — render only when Step 0.0 reported `warn` and the user chose to proceed).** Place it immediately after the source-materials warning, or in its place when every input was ingested. Omit the section entirely on an Opus-, Fable-, or Mythos-class model:
+**Reduced-reliability model warning (conditional — render only when Step 0.0 reported `warn`).** Place it immediately after the source-materials warning, or in its place when every input was ingested. Omit the section entirely on an Opus-, Fable-, or Mythos-class model:
 
 ```
 ## ⚠ Reduced-Reliability Model

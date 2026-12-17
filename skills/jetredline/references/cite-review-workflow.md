@@ -1,6 +1,6 @@
 # Step 11: Citation Review Page — ndlaw export + `cite_review.py`
 
-SKILL.md Step 11 carries the two commands and the rules that bite on every run. This file holds the full procedure: backend selection, the scribe-subagent fallback, what each flag does and when to omit it, the sidecar/bundle mechanics, review-state resumption, local-PDF authorities, and what the finished page contains. `$SKILL_DIR` and `$VENV_PYTHON` are the literal paths captured in SKILL.md's Environment Setup.
+SKILL.md Step 11 carries the two commands and the rules that bite on every run. This file holds the full procedure: backend selection, the link-only fallback, what each flag does and when to omit it, the sidecar/bundle mechanics, review-state resumption, local-PDF authorities, and what the finished page contains. `$SKILL_DIR` and `$VENV_PYTHON` are the literal paths captured in SKILL.md's Environment Setup.
 
 ## 11a. Pull ND authority text + direct URLs from ndlaw (zero token cost)
 
@@ -13,13 +13,15 @@ $VENV_PYTHON "$SKILL_DIR/ndlaw_export.py" \
   --meta-out <TMPDIR>/sources.json
 ```
 
-Exit 2 means no backend was reachable — almost always an egress allowlist that omits `ndlaw.org` (stderr classifies the failure and names the fix, and the Step 0 preflight should already have warned). **Fall back to a scribe subagent riding the in-context MCP connection** — if ndlaw tools are available:
+Exit 2 means no backend was reachable — almost always an egress allowlist that omits `ndlaw.org` (stderr classifies the failure and names the fix, and the Step 0 preflight should already have warned). **Fall back to links only** — if ndlaw MCP tools are available in this session:
 
-1. From the cite JSON, list the corpus-eligible authorities that still lack text in the sources directory: case entries (not `pin_cite`, not `is_repeat`) whose `normalized` is an ND neutral cite (`YYYY ND N`) or N.W.-family reporter cite, with `local_exists` false.
-2. Launch **one** subagent (Agent tool, `model: haiku`, subagent_type `general-purpose`) with that list and these instructions: for each citation, call `lookup_opinion(<cite>)` and record `case_name`, `url`, `url_source`, `date_filed`, and `citations`; then page through `get_opinion_text(<cite>, offset=..., limit=50000)` until `has_more` is false and **Write the concatenated text verbatim** (do not summarize, reformat, or strip the frontmatter block) to that entry's `local_path` from the cite JSON (a file under `<TMPDIR>/sources`; run `cite_check.py --file <opinion> --sources-dir <TMPDIR>/sources` if the JSON was made without one), and beside it `<local_path>.meta.json` holding `{"citation": <cite>, "origin": "ndlaw-corpus", "source_url": <url>}` so the page badges the text as corpus text. Write `<TMPDIR>/sources.json` **incrementally**: after each `lookup_opinion` call and *before* paging that opinion's text, re-read the file, add entries mapping **every** citation form from `citations` to `{"case_name", "url", "url_source", "date_filed", "via": "ndlaw"}`, and write it back — paging text is the context-expensive step, and metadata held only in memory has been lost to context exhaustion on long lists. Finish by counting the source files actually on disk (not from memory) and return only that tally ("N exported, M not in corpus") — never opinion text.
-3. The token cost stays inside the subagent's isolated context (and within the subscription); main context must never page opinion text through its own tool results just to embed it.
+1. From the cite JSON, list the corpus-eligible authorities: case entries (not `pin_cite`, not `is_repeat`) whose `normalized` is an ND neutral cite (`YYYY ND N`) or N.W.-family reporter cite, with `local_exists` false.
+2. In the main thread, call `verify_citation(query=<cite>)` once per unique case — it returns the case name, filing date, parallel cites, and direct URL, and no opinion text. Write `<TMPDIR>/sources.json` mapping **every** citation form in its `cites_redbook` to `{"case_name": <canonical_case_name>, "url": <url>, "url_source": <url_source>, "date_filed": <date_filed>, "via": "ndlaw"}`. Write no text files to `<TMPDIR>/sources`.
+3. **Never copy opinion text through a model** — no subagent paging `get_opinion_text` into files. A model cannot pipe a tool result to disk; it can only retype it, and a retyped opinion shown on a page built to check the draft against its sources is worse than none. The page shows these authorities as working links (they open in the reader's own browser, outside the sandbox), and Pass 3B's quotation and pin checks, which call the ndlaw tools directly, are unaffected.
 
-If MCP tools are also unavailable, skip `--sources-meta` below and fall through (never stall on this step) — or, at most, build a minimal `sources.json` from one cheap `lookup_opinion` call per unique ND case (URL + case name only) if a stray connection allows it.
+Then render the link-only form of **⚠ Authority Text Not Refreshed** (see `analysis-template.md`) and say in the Step 12 summary that ND opinion text was not embedded and that adding `ndlaw.org` to the sandbox allowlist restores it.
+
+If the MCP tools are unavailable too, skip `--sources-meta` below and fall through (never stall on this step).
 
 **Fall through, but never silently.** When neither the corpus nor the MCP connection was reachable, the review page embeds only what `cite_review.py` can fetch from the web for itself, which lacks the corpus's corrections, and ND opinions it cannot fetch are link-only. Record it: say so in the Step 12 summary, and render the **⚠ Authority Text Not Refreshed** section of the analysis document. A run that could not check its authorities against the corpus must not read as one that did.
 

@@ -156,10 +156,15 @@ def find_transcript(session_id: str):
     """
     if not session_id:
         return None
-    matches = glob(
-        os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl")
-    )
-    return Path(matches[0]) if matches else None
+    # CLAUDE_CONFIG_DIR moves the transcripts (a second account, an eval
+    # harness); look there first, then in the default home.
+    roots = [os.environ.get("CLAUDE_CONFIG_DIR"), "~/.claude"]
+    for root in filter(None, roots):
+        matches = glob(os.path.join(
+            os.path.expanduser(root), "projects", "*", f"{session_id}.jsonl"))
+        if matches:
+            return Path(matches[0])
+    return None
 
 
 _MODEL_SUFFIX_RE = re.compile(r"\[[^\]]*\]\s*$")
