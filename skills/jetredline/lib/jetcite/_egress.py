@@ -22,7 +22,7 @@ EGRESS_ALLOWLIST: dict[str, str] = {
     "www.courtlistener.com": "Case-law fallback URLs and source verification",
     "supreme.justia.com": "U.S. Reports opinion pages",
     "www.law.cornell.edu": "Federal rule pages (FRCP, FRE, etc.)",
-    "www.govinfo.gov": "U.S. Code section links",
+    "www.govinfo.gov": "U.S. Code, Public Law, Statutes at Large and Federal Register links",
     "www.ecfr.gov": "C.F.R. section links",
     "ndlegis.gov": "NDCC, NDAC",
     "ndconst.org": "ND Constitution",

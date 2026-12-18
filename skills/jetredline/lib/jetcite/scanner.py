@@ -265,7 +265,20 @@ def _link_pin(pin: Citation, parent: Citation) -> None:
 
 
 _PARA_PINPOINT_RE = re.compile(r"¶¶?\s*(\d+(?:\s*[-–]\s*\d+)?)")
-_PAGE_PINPOINT_RE = re.compile(r"(?:^|at\s+)(\d+(?:\s*[-–]\s*\d+)?)")
+# A page pinpoint; Federal Register pages carry thousands commas ("31,380").
+_PAGE_PINPOINT_RE = re.compile(
+    r"(?:^|at\s+)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\s*[-–]\s*\d[\d,]*)?)")
+
+# Authorities other than cases that are cited by page: the Statutes at Large
+# and the Federal Register (components["series"], set by federal_laws.py).
+# A page pin -- "id. at 242", "124 Stat. at 242" -- can refer back to them.
+_PAGINATED_SERIES = frozenset({"Stat.", "Fed. Reg."})
+
+
+def _paginated(c: Citation) -> bool:
+    """Is c an authority a page pin can point at?"""
+    return (c.cite_type == CitationType.CASE
+            or c.components.get("series") in _PAGINATED_SERIES)
 
 # What may sit between a bare "Rule 60(b)" and a trailing rule-set marker:
 # a subdivision chain, commas/space, an optional "of the". Anything more
@@ -316,7 +329,7 @@ def _inherit_pinpoint(pin: Citation, antecedent: Citation) -> None:
         if not (para or page):
             _inherit_subdivision(pin, antecedent)
             return
-    elif antecedent.cite_type != CitationType.CASE:
+    elif not _paginated(antecedent):
         # Rule/statute/constitution pinpoints are subdivisions ("(b)"),
         # not pages or paragraphs. A bare Id. after "N.D.R.Ev. 702(c)"
         # still means 702(c), so the subdivision carries over verbatim.
@@ -558,6 +571,7 @@ def _resolve_pin_cites(
         return kind
 
     norm_type = {c.normalized: c.cite_type for c in citations}
+    norm_paginated = {c.normalized: _paginated(c) for c in citations}
 
     by_vol_rep: dict[tuple[str, str], list[Citation]] = {}
     by_norm: dict[str, list[Citation]] = {}
@@ -570,6 +584,12 @@ def _resolve_pin_cites(
         if c.antecedent_name:
             for key in _name_keys(c.antecedent_name):
                 by_name.setdefault(key, []).append(c)
+    # "124 Stat. at 242" / "81 Fed. Reg. at 31,380": the paginated non-case
+    # series, keyed like a reporter.
+    for c in citations:
+        series = c.components.get("series")
+        if series in _PAGINATED_SERIES and "volume" in c.components:
+            by_vol_rep.setdefault((c.components["volume"], series), []).append(c)
 
     def nearest_preceding(cands: list[Citation], pos: int) -> Citation | None:
         best = None
@@ -752,7 +772,8 @@ def _resolve_pin_cites(
             #      skipped).
             #   2. Page-pin type guard — "id. at 146" references a paginated
             #      source; constitutions, statutes, and rules take
-            #      subdivision pins, not page pins. Case antecedents only.
+            #      subdivision pins, not page pins. Case antecedents, plus
+            #      the two paginated non-case series (Stat., Fed. Reg.).
             #      Also catches quotes the span detector cannot see
             #      (unmarked block quotes). A ¶ pin gets the same guard:
             #      only opinions carry numbered paragraphs, so "id. ¶ 16"
@@ -776,13 +797,18 @@ def _resolve_pin_cites(
                      if _paren_span(c.position) in (None, pin_span)]
             chain = [p for p in chain
                      if _paren_span(p.position) in (None, pin_span)]
-            if pin.pin_page or pin.pin_paragraph:
+            if pin.pin_paragraph:
                 fulls = [c for c in fulls if c.cite_type == CitationType.CASE]
                 chain = [p for p in chain
                          if p.parent_normalized is None
                          or norm_type.get(p.parent_normalized,
                                           CitationType.CASE)
                          == CitationType.CASE]
+            elif pin.pin_page:
+                fulls = [c for c in fulls if _paginated(c)]
+                chain = [p for p in chain
+                         if p.parent_normalized is None
+                         or norm_paginated.get(p.parent_normalized, True)]
             nearest_full = nearest_preceding(fulls, start)
             nearest_pin = nearest_preceding(chain, start)
             last_parsed = max(

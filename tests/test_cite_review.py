@@ -1427,6 +1427,149 @@ class TestUSReportsExtracts:
         assert res["584 U.S. 414"]["viewer"] is None
 
 
+# ---------------------------------------------------------------------------
+# govinfo.gov PDFs (Pub. L., Stat., Fed. Reg.)
+#
+# govinfo refuses framing and CORS, so the pane cannot show its PDFs from
+# govinfo.gov. _build_gov_docs downloads them; _build_html opens them in the
+# embedded viewer at the pin, or links out when nothing is embedded.
+# ---------------------------------------------------------------------------
+
+class TestGovinfoDocs:
+    STAT_LINK = "https://www.govinfo.gov/link/statute/124/119?link-type=pdf"
+    STAT_PDF = ("https://www.govinfo.gov/content/pkg/STATUTE-124/pdf/"
+                "STATUTE-124-Pg119.pdf")
+    PLAW_LINK = "https://www.govinfo.gov/link/plaw/111/public/148?link-type=html"
+    PLAW_PDF = ("https://www.govinfo.gov/content/pkg/PLAW-111publ148/pdf/"
+                "PLAW-111publ148.pdf")
+    FR79_PDF = ("https://www.govinfo.gov/content/pkg/FR-1979-10-31/pdf/"
+                "FR-1979-10-31.pdf")
+    OPINION = (
+        "[¶1] The Act, Pub. L. No. 111-148, § 1501, 124 Stat. 119, 242 "
+        "(2010), requires coverage. It says an individual “shall for each "
+        "month beginning after 2013 ensure” coverage. 124 Stat. at 244. "
+        "See id. at 2000.\n\n"
+        "[¶2] An older rule is at 44 Fed. Reg. 62,713, 62,734 (1979).\n")
+
+    def _cites(self):
+        op = self.OPINION
+
+        def at(text, **kw):
+            return dict(kw, cite_text=text, position=op.index(text))
+        stat = {"cite_type": "session_law", "jurisdiction": "us",
+                "url": self.STAT_LINK}
+        return [
+            at("Pub. L. No. 111-148, § 1501", cite_type="session_law",
+               jurisdiction="us", url=self.PLAW_LINK,
+               normalized="Pub. L. No. 111-148", pinpoint="§ 1501"),
+            at("124 Stat. 119, 242", normalized="124 Stat. 119",
+               pinpoint="at 242", **stat),
+            at("124 Stat. at 244", normalized="124 Stat. at 244",
+               pinpoint="at 244", pin_page="244",
+               parent_normalized="124 Stat. 119",
+               **dict(stat, cite_type="pin_cite")),
+            at("id. at 2000", normalized="id. at 2000", pinpoint="at 2000",
+               pin_page="2000", parent_normalized="124 Stat. 119",
+               **dict(stat, cite_type="pin_cite")),
+            at("44 Fed. Reg. 62,713, 62,734", cite_type="regulation",
+               jurisdiction="us", normalized="44 Fed. Reg. 62,713",
+               pinpoint="at 62,734",
+               url="https://www.govinfo.gov/link/fr/44/62713?link-type=pdf"),
+        ]
+
+    def _docs(self, viewers=True):
+        from govinfo_pdf import GovDoc
+        stat = GovDoc(kind="statute", source_url=self.STAT_PDF, start=1,
+                      first_page=119, n_pages=906)
+        plaw = GovDoc(kind="plaw", source_url=self.PLAW_PDF, start=1,
+                      n_pages=4, page_texts=["Sec. 1501. contents", "x",
+                                             "SEC. 1501. REQUIREMENT", "y"])
+        fr = GovDoc(kind="fr", source_url=self.FR79_PDF, start=1,
+                    first_page=62713, whole_issue=True)
+        v = (lambda name: f"x_pdfs/{name}.html") if viewers else (lambda n: None)
+        return {"124 Stat. 119": {"doc": stat, "viewer": v("GOV_124_Stat_119")},
+                "Pub. L. No. 111-148": {"doc": plaw,
+                                        "viewer": v("GOV_Pub_L_No_111_148")},
+                "44 Fed. Reg. 62,713": {"doc": fr, "viewer": None}}
+
+    def _data(self, gov_docs):
+        op = self.OPINION
+        data = _data(_build_html("t", self._cites(), _split_paragraphs(op),
+                                 "k", op, gov_docs=gov_docs))
+        return {d["cite_text"]: d["official_pdf"] for d in data}
+
+    def test_pins_open_the_embedded_pdf_at_their_page(self):
+        from urllib.parse import unquote
+        by = self._data(self._docs())
+        assert by["124 Stat. 119, 242"]["viewer"] == \
+            "x_pdfs/GOV_124_Stat_119.html#page=124"
+        assert by["124 Stat. 119, 242"]["url"] == self.STAT_PDF + "#page=124"
+        assert by["124 Stat. 119, 242"]["badge"] == "official"
+        v244 = unquote(by["124 Stat. at 244"]["viewer"])
+        assert v244.startswith("x_pdfs/GOV_124_Stat_119.html#page=126&hl=")
+        assert "shall for each month" in v244
+
+    def test_public_law_section_pin_finds_its_heading(self):
+        d = self._data(self._docs())["Pub. L. No. 111-148, § 1501"]
+        assert d["viewer"] == "x_pdfs/GOV_Pub_L_No_111_148.html#page=3"
+        assert d["url"] == self.PLAW_PDF + "#page=3"
+        assert d["pin_note"] is None
+
+    def test_pin_outside_the_document_is_flagged(self):
+        d = self._data(self._docs())["id. at 2000"]
+        assert "not in this document" in d["pin_note"]
+        assert "119–1024" in d["pin_note"]
+        assert d["viewer"] == "x_pdfs/GOV_124_Stat_119.html#page=1"
+
+    def test_whole_issue_links_out_with_a_note(self):
+        d = self._data(self._docs())["44 Fed. Reg. 62,713, 62,734"]
+        assert d["viewer"] is None and d["no_frame"] is True
+        assert d["url"] == self.FR79_PDF
+        assert "62,734" in d["pin_note"]
+
+    def test_link_pdfs_mode_still_pages_the_link(self):
+        d = self._data(self._docs(viewers=False))["124 Stat. at 244"]
+        assert d["viewer"] is None and d["no_frame"] is True
+        assert d["url"] == self.STAT_PDF + "#page=126"
+
+    def test_without_doc_the_plain_link_remains(self):
+        by = self._data({})
+        assert by["124 Stat. 119, 242"] is None
+
+    def test_page_with_gov_docs_parses(self, tmp_path):
+        op = self.OPINION
+        html = _build_html("t", self._cites(), _split_paragraphs(op), "k", op,
+                           gov_docs=self._docs())
+        TestGeneratedJavaScriptParses()._check(html, tmp_path)
+
+    def test_build_gov_docs_writes_one_viewer_per_authority(self, tmp_path,
+                                                             monkeypatch):
+        import cite_review as CR
+        from govinfo_pdf import GovDoc
+        calls = []
+        pdf = tmp_path / "s.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+
+        def fake_build(url, cache_dir=None, download=True):
+            calls.append((url, download))
+            return GovDoc(kind="statute", source_url=self.STAT_PDF, start=1,
+                          first_page=119, n_pages=906,
+                          pdf=pdf if download else None)
+        monkeypatch.setattr(CR._gov, "build", fake_build)
+        cites = [c for c in self._cites() if "Stat" in c["cite_text"]
+                 or c["cite_text"].startswith("id.")]
+        out = tmp_path / "review.html"
+        res = CR._build_gov_docs(cites, out)
+        assert calls == [(self.STAT_LINK, True)]
+        assert res["124 Stat. 119"]["viewer"] == \
+            "review_pdfs/GOV_124_Stat_119.html"
+        assert (tmp_path / "review_pdfs" / "GOV_124_Stat_119.html").is_file()
+        calls.clear()
+        res = CR._build_gov_docs(cites, out, link_pdfs=True)
+        assert calls == [(self.STAT_LINK, False)]
+        assert res["124 Stat. 119"]["viewer"] is None
+
+
 class TestDraftQuoteTerms:
     def test_quotes_since_previous_cite_longest_first(self):
         from cite_review import _draft_quote_terms

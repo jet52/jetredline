@@ -21,6 +21,7 @@ def _auto_register():
     from jetcite.patterns import (  # noqa: F401
         constitutions,
         federal_cases,
+        federal_laws,
         federal_rules,
         federal_statutes,
         neutral,

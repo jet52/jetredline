@@ -22,7 +22,7 @@ resolving to the direct opinion **PDF URL**.
 | `www.courtlistener.com` | `www.courtlistener.com` | Case-law fallback URLs and source verification |
 | `supreme.justia.com` | `supreme.justia.com` | U.S. Reports opinion pages |
 | `www.law.cornell.edu` | `www.law.cornell.edu` | Federal rule pages (FRCP, FRE, etc.) |
-| `www.govinfo.gov` | `www.govinfo.gov` | U.S. Code section links |
+| `www.govinfo.gov` | `www.govinfo.gov` | U.S. Code, Public Law, Statutes at Large and Federal Register links |
 | `www.ecfr.gov` | `www.ecfr.gov` | C.F.R. section links |
 | `ndlegis.gov` | `ndlegis.gov` | NDCC, NDAC |
 | `ndconst.org` | `ndconst.org` | ND Constitution |

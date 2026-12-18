@@ -214,6 +214,8 @@ HTML — the page needs it to show the record and the authorities.
 
 For a U.S. Supreme Court case, the official-print view shows only that case's pages from the U.S. Reports, opened at the cited page with the quoted words highlighted. If the cited page is not part of the case, the pane says so.
 
+Public Laws, the Statutes at Large, and the Federal Register get the same treatment from govinfo.gov: the official PDF, opened at the cited page (or, for a Public Law section pin, at the section's heading) with the quoted words highlighted. govinfo does not allow its PDFs to be shown inside another page, so the review downloads them when it is built. The Federal Register before the mid-1990s is published only as whole daily issues that govinfo cannot open at a cited page; those stay a link, with a note giving the page to look for.
+
 Most of a pass is `Space` when a citation checks out and `f` when it does not.
 Use `h` and `l` to put the official text or the scanned page in front of you
 before you decide.
@@ -270,6 +272,7 @@ jetredline/
 │       ├── analysis_to_html.py     # Analysis report → readable, printable HTML
 │       ├── parallel_check.py       # Parallel-cite consistency check (ndlaw / CourtListener)
 │       ├── usreports_pdf.py        # U.S. Reports official print: one case's pages, by printed page
+│       ├── govinfo_pdf.py          # govinfo PDFs for Pub. L., Stat., Fed. Reg., paged to the cite
 │       ├── review_state.py         # Review marks round-trip: export → case folder → next run
 │       ├── ndlaw_export.py         # ND opinion text/URL export from ndlaw corpus
 │       ├── nd_rules_export.py      # Regenerates the appellate-rules reference from ndlaw

@@ -43,6 +43,7 @@ import media_sources as _media
 import parallel_check as _pcheck
 import review_state as _rstate
 import usreports_pdf as _usr
+import govinfo_pdf as _gov
 
 # ---------------------------------------------------------------------------
 # Paragraph splitting
@@ -3129,10 +3130,19 @@ _JS = """\
     // URL opens the full PDF at the cited page.
     function renderOfficialPdf() {
       var op = d.official_pdf;
-      srcBody.innerHTML =
-        (op.pin_note
+      var note = op.pin_note
           ? '<div class="pin-missing">&#x26a0; ' + esc(op.pin_note) + '</div>'
-          : '') +
+          : '';
+      if (!op.viewer && op.no_frame) {
+        // govinfo.gov refuses to be framed; offer the page-precise link.
+        srcBody.innerHTML = note + '<div class="no-local">' +
+          '<p>' + esc(op.label) + ' cannot be displayed inline</p>' +
+          '<a class="open-tab-btn" href="' + esc(op.url) +
+          '" target="_blank">Open on ' + esc(op.label) + ' &#x2197;</a>' +
+          '</div>';
+        return;
+      }
+      srcBody.innerHTML = note +
         '<iframe src="' + esc(op.viewer || op.url) + '"></iframe>';
     }
 
@@ -4120,6 +4130,110 @@ def _build_us_extracts(citations: list[dict], output_path: Path,
     return out
 
 
+# govinfo.gov: Public Laws, Statutes at Large, Federal Register
+# ---------------------------------------------------------------------------
+
+def _build_gov_docs(citations: list[dict], output_path: Path,
+                    link_pdfs: bool = False,
+                    cache_dir: Path | None = None) -> dict[str, dict]:
+    """One downloaded govinfo PDF per cited Pub. L., Stat. or Fed. Reg. cite.
+
+    govinfo forbids framing and sends no CORS header, so its PDFs cannot be
+    shown in the pane straight from govinfo.gov. govinfo_pdf.py resolves the
+    link service to the document and the cited page's place in it and
+    downloads the PDF, which is embedded in the PDF.js viewer here. With
+    --link-pdfs nothing is downloaded or embedded; the resolved #page= still
+    sharpens the link-out. A whole-issue Federal Register (before the
+    mid-1990s) is never downloaded.
+
+    Returns {authority cite: {"doc": GovDoc, "viewer": href|None}}. Any
+    failure leaves the citation on its plain govinfo link.
+    """
+    out: dict[str, dict] = {}
+    seen: set[str] = set()
+    pdf_dir = output_path.parent / (output_path.stem + "_pdfs")
+    for c in citations:
+        url = c.get("url")
+        key = _us_authority_key(c)
+        if not _gov.link_kind(url) or key in seen:
+            continue
+        seen.add(key)
+        print(f"  govinfo: resolving {key} ...", file=sys.stderr)
+        doc = _gov.build(url, cache_dir=cache_dir, download=not link_pdfs)
+        if not doc:
+            continue
+        info = {"doc": doc, "viewer": None}
+        if doc.pdf and not link_pdfs:
+            pdf_dir.mkdir(exist_ok=True)
+            stem = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_")
+            viewer = pdf_dir / f"GOV_{stem}.html"
+            viewer.write_text(
+                _pdfjs_viewer_template().replace(
+                    "__PDF_BASE64__",
+                    base64.b64encode(doc.pdf.read_bytes()).decode("ascii")),
+                encoding="utf-8")
+            info["viewer"] = viewer.relative_to(output_path.parent).as_posix()
+        out[key] = info
+    return out
+
+
+def _bb_page(n: int) -> str:
+    """A page number as Bluebook prints it: commas from five digits."""
+    return f"{n:,}" if n >= 10000 else str(n)
+
+
+def _gov_official_pdf(info: dict, c: dict, pinpoint: str | None,
+                      viewer_href) -> dict:
+    """The pane's official-PDF entry for a govinfo citation."""
+    doc = info["doc"]
+    page_src = c.get("pin_page")
+    if not page_src and pinpoint and re.match(r"(?i)at\s+\d", pinpoint):
+        page_src = pinpoint
+    pin_note = None
+    ep = None
+    if doc.whole_issue:
+        pg = _gov.parse_page(page_src) or doc.first_page
+        pin_note = ("govinfo publishes this volume of the Federal Register "
+                    "as whole daily issues and cannot open one at a cited "
+                    f"page; look for page {_bb_page(pg)} in the issue."
+                    if pg else None)
+    elif doc.kind == "plaw":
+        sec = _gov.parse_section(pinpoint)
+        if sec and doc.page_texts:
+            ep = doc.section_page(sec)
+            if not ep:
+                pin_note = (f"\u00a7 {sec} was not found in the Public Law's "
+                            "text; opened at its first page.")
+    else:
+        pg = _gov.parse_page(page_src)
+        if pg:
+            ep = doc.pdf_page(pg)
+            if not ep:
+                last = doc.last_page
+                pin_note = (
+                    f"Page {_bb_page(pg)} is not in this document as govinfo "
+                    f"publishes it (pp. {_bb_page(doc.first_page)}\u2013"
+                    f"{_bb_page(last)}); opened at the cited first page."
+                    if last and doc.first_page else
+                    f"Page {_bb_page(pg)} could not be placed in this "
+                    "document; opened at the cited first page.")
+        if not ep:
+            ep = doc.start
+    url = doc.url_at(ep or doc.start)
+    viewer = (viewer_href(info["viewer"], ep or doc.start, c.get("position"))
+              if info.get("viewer") else None)
+    label, badge, badge_cls, title = _url_source_info(url)
+    if viewer:
+        title = (f"{title} Downloaded from govinfo for this review (govinfo "
+                 "does not allow its PDFs to be embedded); the link opens "
+                 "govinfo's copy at the same page.")
+    return {"url": url, "label": label, "badge": badge,
+            "badge_cls": badge_cls or "is-official", "title": title,
+            "viewer": viewer, "pin_note": pin_note,
+            # govinfo refuses framing: without a viewer, link out instead.
+            "no_frame": True}
+
+
 _DRAFT_QUOTE_RE = re.compile(r"\u201c([^\u201d]+)\u201d|\"([^\"]+)\"")
 
 
@@ -4167,6 +4281,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                 italic_spans: list[tuple[int, int]] | None = None,
                 quote_spans: list[tuple[int, int]] | None = None,
                 us_extracts: dict[str, dict] | None = None,
+                gov_docs: dict[str, dict] | None = None,
                 resume_payload: dict | None = None,
                 resume_source=None) -> str:
     """Build the self-contained HTML string."""
@@ -4199,6 +4314,26 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
     # (from the previous citation to this one).
     cite_ends = sorted(c["position"] + len(c["cite_text"]) for c in citations
                        if isinstance(c.get("position"), int))
+    gov_docs = gov_docs or {}
+
+    def _viewer_href(viewer: str, page: int | None, pos) -> str:
+        """An embedded PDF.js viewer opened at page with the draft's
+        quotation highlighted there -- or, with no page, searched for."""
+        terms = ""
+        if isinstance(pos, int):
+            para = next((pp for pp in pp_paragraphs
+                         if pp["start"] <= pos < pp["end"]), None)
+            prev = max((e for e in cite_ends if e <= pos), default=0)
+            terms = _draft_quote_terms(
+                pp_text, max(prev, para["start"] if para else 0), pos)
+        parts = []
+        if page or not terms:
+            parts.append(f"page={page or 1}")
+        if terms:
+            # With a page, the quotation is highlighted there (no highlight
+            # = not on the cited page). Without one, the viewer searches.
+            parts.append(("hl=" if page else "search=") + quote(terms))
+        return viewer + "#" + "&".join(parts)
 
     sources_meta = sources_meta or {}
     passages = passages or []
@@ -4315,26 +4450,8 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                         "case's first page.")
                 pdf_url = ex.source_url_at(pg if ep else None)
                 if ex_info.get("viewer"):
-                    pos = c.get("position")
-                    terms = ""
-                    if isinstance(pos, int):
-                        para = next((pp for pp in pp_paragraphs
-                                     if pp["start"] <= pos < pp["end"]), None)
-                        prev = max((e for e in cite_ends if e <= pos),
-                                   default=0)
-                        terms = _draft_quote_terms(
-                            pp_text, max(prev, para["start"] if para else 0),
-                            pos)
-                    parts = []
-                    if ep or not terms:
-                        parts.append(f"page={ep or 1}")
-                    if terms:
-                        # With a page, the quotation is highlighted there
-                        # (no highlight = not on the cited page). Without
-                        # one, the viewer searches the case for it.
-                        parts.append(("hl=" if ep else "search=")
-                                     + quote(terms))
-                    viewer = ex_info["viewer"] + "#" + "&".join(parts)
+                    viewer = _viewer_href(ex_info["viewer"], ep,
+                                          c.get("position"))
             elif page_anchor and "tile.loc.gov" in pdf_url:
                 # No extract (download failed, --local-only): LOC scans start
                 # at the case's first page, so page_anchor - first + 1.
@@ -4351,6 +4468,9 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             official_pdf = {"url": pdf_url, "label": _pl, "badge": _pb,
                             "badge_cls": _pc or "is-official", "title": _pt,
                             "viewer": viewer, "pin_note": pin_note}
+        elif gov_docs.get(_us_authority_key(c)):
+            official_pdf = _gov_official_pdf(
+                gov_docs[_us_authority_key(c)], c, pinpoint, _viewer_href)
         # Frameable scholarly reading copy for U.S. Const. cites (Avalon
         # Project, Yale) — the default pane; congress.gov stays the official
         # link-out. Pin/repeat entries inherit their parent's sources at scan
@@ -5068,6 +5188,9 @@ def main():
     us_extracts = ({} if args.local_only else
                    _build_us_extracts(citations, out,
                                       link_pdfs=args.link_pdfs))
+    # govinfo: Pub. L., Stat. and Fed. Reg. PDFs, downloaded and embedded.
+    gov_docs = ({} if args.local_only else
+                _build_gov_docs(citations, out, link_pdfs=args.link_pdfs))
 
     # Download opinion PDFs and generate local PDF.js viewers for pinpoint search
     viewers = _generate_pdfjs_viewers(
@@ -5104,11 +5227,12 @@ def main():
                            authorities=authorities,
                            link_pdfs=args.link_pdfs, italic_spans=italic_spans,
                            quote_spans=quote_spans,
-                           us_extracts=us_extracts)
+                           us_extracts=us_extracts, gov_docs=gov_docs)
 
     out.write_text(html_str, encoding="utf-8")
     n_viewers = (len(viewers) + len(fact_viewers)
-                 + sum(1 for i in us_extracts.values() if i.get("viewer")))
+                 + sum(1 for i in us_extracts.values() if i.get("viewer"))
+                 + sum(1 for i in gov_docs.values() if i.get("viewer")))
     extra = f", {n_viewers} PDF viewer(s)" if n_viewers else ""
     fact_note = f", {len(facts)} factual assertion(s)" if facts else ""
     auth_note = (f", {len(authorities)} supplied authorit"

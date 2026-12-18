@@ -29,7 +29,7 @@ Re-probe before relying on this — sites change their edge configuration.
 | `ndconst.org` | ND Constitution | yes | — |
 | `tile.loc.gov` | Official U.S. Reports scans | yes | — |
 | `avalon.law.yale.edu` | Founding documents | yes | — |
-| `govinfo.gov` | U.S.C., C.F.R. | **no** | `X-Frame-Options: SAMEORIGIN` + `frame-ancestors 'self'` |
+| `govinfo.gov` | U.S.C.; Pub. L., Stat., Fed. Reg. PDFs (downloaded and embedded by `govinfo_pdf.py`) | **no** | `X-Frame-Options: SAMEORIGIN` + `frame-ancestors 'self'`; no CORS |
 | `law.cornell.edu` | U.S.C. (LII) | **no** | `X-Frame-Options` + `frame-ancestors 'self'` |
 | `supreme.justia.com` | Federal cases | **no** | header block **and** `cf-mitigated: challenge` |
 | `constitution.congress.gov` | U.S. Constitution | **no** | header block **and** `cf-mitigated: challenge` |

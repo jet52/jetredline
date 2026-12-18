@@ -30,6 +30,10 @@ from jetcite.patterns import register
 from jetcite.patterns.base import BaseMatcher
 
 _PAGE = r"(\d+(?:\s*[-–]\s*\d+)?)"
+# A page that may carry thousands commas: the Federal Register runs past
+# 10,000 pages a volume ("81 Fed. Reg. at 31,380"; "Id. at 31,380"). The
+# comma must be followed directly by three digits, so "at 12, 15" stays 12.
+_CPAGE = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\s*[-–]\s*\d+(?:,\d{3})*)?)(?![\d,]\d)"
 _PARA = r"¶¶?\s*(\d+(?:\s*[-–]\s*\d+)?)"
 
 # Shape 1 — reporter pins. Every pattern requires a reporter token before
@@ -41,6 +45,11 @@ _US_PIN = re.compile(r"\b(\d+)\s+U\.\s?S\.\s+at\s+" + _PAGE)
 _S_CT_PIN = re.compile(r"\b(\d+)\s+S\.\s?Ct\.\s+at\s+" + _PAGE)
 # Two-letter reporters tolerate West's spaced house style ("N. W. 2d at 100");
 # _normalize_regional compacts the captured reporter.
+# Statutes at Large and Federal Register short forms. Not cases: the pins
+# carry the full cite's type and its components["series"].
+_STAT_PIN = re.compile(r"\b(\d{1,3}A?)\s+Stat\.?\s+at\s+" + _CPAGE)
+_FR_PIN = re.compile(
+    r"\b(\d{1,3})\s+(?:Fed\.\s?Reg\.|FR|F\.\s?R\.(?!\s?D\b))\s+at\s+" + _CPAGE)
 _REGIONAL_PIN = re.compile(
     r"\b(\d+)\s+(N\.\s?W\.|N\.\s?E\.|S\.\s?E\.|S\.\s?W\.|So\.|A\.|P\.)\s?([23]d)?\s+at\s+" + _PAGE
 )
@@ -72,7 +81,7 @@ _NAME_AT_PARA_PIN = re.compile(rf"\b({_NAME}),?\s+at\s+" + _PARA)
 _ID_PIN = re.compile(
     r"(?<![A-Za-z])(?P<mk>[*_]{0,2})(?P<word>[Ii]d\.)(?P=mk)"
     r"(?:\s+at\s+(?:¶¶?\s*(?P<para_at>\d+(?:\s*[-–]\s*\d+)?)"
-    r"|(?P<page>\d+(?:\s*[-–]\s*\d+)?))"
+    r"|(?P<page>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\s*[-–]\s*\d+(?:,\d{3})*)?)(?![\d,]\d))"
     r"|[,\s]+¶¶?\s*(?P<para>\d+(?:\s*[-–]\s*\d+)?))?"
 )
 
@@ -132,7 +141,8 @@ def _name_ok(name: str) -> bool:
 
 
 def _pin(raw: str, position: int, *, jurisdiction: str = "", components: dict,
-         pin_page: str | None = None, pin_paragraph: str | None = None) -> Citation:
+         pin_page: str | None = None, pin_paragraph: str | None = None,
+         cite_type: CitationType = CitationType.CASE) -> Citation:
     if pin_paragraph:
         pinpoint = f"¶ {pin_paragraph}"
     elif pin_page:
@@ -141,7 +151,7 @@ def _pin(raw: str, position: int, *, jurisdiction: str = "", components: dict,
         pinpoint = None
     return Citation(
         raw_text=raw,
-        cite_type=CitationType.CASE,
+        cite_type=cite_type,
         jurisdiction=jurisdiction,
         normalized=_collapse(raw),
         components=components,
@@ -185,6 +195,19 @@ class PinCiteMatcher(BaseMatcher):
                             "reporter": reporter},
                 pin_page=m.group(3),
             ))
+
+        # Statutes at Large / Federal Register short forms. "reporter" is the
+        # series, the key scanner._resolve_pin_cites indexes them under.
+        for pattern, series, ctype in (
+                (_STAT_PIN, "Stat.", CitationType.SESSION_LAW),
+                (_FR_PIN, "Fed. Reg.", CitationType.REGULATION)):
+            for m in pattern.finditer(text):
+                results.append(_pin(
+                    m.group(0), m.start(), jurisdiction="us",
+                    components={"shape": "reporter_pin", "volume": m.group(1),
+                                "reporter": series, "series": series},
+                    pin_page=m.group(2), cite_type=ctype,
+                ))
 
         # Regional reporters (series optional — covers first series too)
         for m in _REGIONAL_PIN.finditer(text):

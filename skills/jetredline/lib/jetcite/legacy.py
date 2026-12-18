@@ -129,6 +129,8 @@ def search_hint(c: Citation, cite_type: str | None = None) -> str:
         if c.jurisdiction == "nd":
             parts = [comp.get(f"part{i}", "") for i in range(1, 5) if comp.get(f"part{i}")]
             return "-".join(parts)
+        if comp.get("series") == "Fed. Reg.":
+            return f"{comp.get('volume', '')} FR {comp.get('page', '')}"
         return f"{comp.get('title', '')} CFR {comp.get('section', '')}"
 
     if cite_type == "us_supreme_court":
