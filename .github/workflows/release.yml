@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # tags and history, for the release notes
       - name: Stamp version from git tag
         run: |
           VER="${GITHUB_REF_NAME#v}"
@@ -26,12 +28,31 @@ jobs:
       # plugin archive is the one most users need, so it is the worst one to
       # drop.
       - run: make package-all
+      # Release notes from the commit subjects since the previous tag (the
+      # "Release x.y.z" bump commits left out). Commits go straight to main,
+      # so GitHub's generated notes -- which list merged pull requests --
+      # held only a compare link. softprops puts this body above them.
+      - name: Write release notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PREV=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)
+          RANGE="${PREV:+${PREV}..}${TAG}"
+          CHANGES=$(git log --no-merges --format='- %s (%h)' "$RANGE" \
+            | grep -v -E '^- Release v?[0-9]+(\.[0-9]+){2} \(' || true)
+          {
+            echo "## Changes since ${PREV:-the first commit}"
+            echo
+            if [ -n "$CHANGES" ]; then echo "$CHANGES"; else echo "- Version bump only."; fi
+          } > "${RUNNER_TEMP}/release-notes.md"
+          cat "${RUNNER_TEMP}/release-notes.md"
+
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             jetredline-plugin-*.zip
             jetredline-skill-*.zip
             jetredline-web-*.zip
+          body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: true
 
       # softprops can succeed while attaching nothing useful if a glob misses.
