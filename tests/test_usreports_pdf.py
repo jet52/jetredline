@@ -257,3 +257,19 @@ def test_cli_prints_requested_pages(bv_cache, capsys):
 def test_cli_volume_without_official_pdf(capsys):
     assert U.main(["590 U.S. 1"]) == 1
     assert "slip opinion" in capsys.readouterr().err
+
+
+def test_word_soft_hyphenated_across_a_page_break_rejoins():
+    # The bound volumes break a word with a soft hyphen; when the break
+    # falls at the foot of a page, the word finishes on the next page.
+    # clean_text used to drop that hyphen, leaving "de" + "fense".
+    assert U.clean_text("the right to de­\n") == "the right to de-"
+    assert U.clean_text("de­fense mid-page") == "defense mid-page"
+    ex = U.CaseExtract(volume=VOL, first_page=10, last_page=11, pdf=None,
+                       source_url=BV_URL, source_start=1, n_pages=2,
+                       page_map={10: 1, 11: 2},
+                       page_texts={10: U.clean_text("the right to de­\n"),
+                                   11: U.clean_text("fense counsel matters")})
+    runs = U.find_quote(ex, "the right to defense counsel")
+    assert runs == [{"segment": "the right to defense counsel",
+                     "pages": ["10-11"]}]

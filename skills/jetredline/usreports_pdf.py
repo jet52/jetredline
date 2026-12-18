@@ -143,7 +143,10 @@ def clean_text(text: str) -> str:
 
     The bound volumes break words with a soft hyphen (U+00AD) and a line
     break ("de\\u00ad\\nfense"); a quotation search must see "defense".
+    A soft hyphen that ends the page is kept as "-": the word finishes on
+    the next page, and only the marker lets find_quote rejoin it there.
     """
+    text = re.sub(r"­\s*$", "-", text)
     text = re.sub(r"­\s*", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -469,8 +472,10 @@ def find_quote(ex: "CaseExtract", quote: str) -> list[dict]:
         f = fold(seg)
         hits = [str(p) for p in pages if f in folded[p]]
         if not hits:
+            # Fold the joined pages, not each page: a word hyphenated across
+            # the break ("de-" / "fense") only rejoins in the joined text.
             for a, b in zip(pages, pages[1:]):
-                if f in folded[a] + " " + folded[b]:
+                if f in fold(ex.page_texts[a] + " " + ex.page_texts[b]):
                     hits.append(f"{a}-{b}")
         out.append({"segment": seg, "pages": hits})
     return out
