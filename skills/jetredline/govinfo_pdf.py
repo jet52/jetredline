@@ -28,12 +28,23 @@ the link service opens every page of an issue at its first page. Those are
 recognized and left as a plain link (whole_issue), never downloaded.
 
 Network failures degrade to None and a message on stderr. Nothing here ever
-stops a run. Needs PyMuPDF (in the skill venv) for Public Law section pins;
-the other forms need only the download.
+stops a run. Needs PyMuPDF (in the skill venv) for page text and Public Law
+section pins; embedding alone needs only the download.
+
+Pass 3B checks pins and quotations against the official text with the CLI:
+
+    govinfo_pdf.py "124 Stat. 119" --pages 242,244 --find "<quotation>"
+    govinfo_pdf.py "81 Fed. Reg. 31,376" --pages 31380 --find "<quotation>"
+    govinfo_pdf.py "Pub. L. No. 111-148" --sections 1501 --find "<quotation>"
+
+Pages print under "=== 124 Stat. 242 (PDF page 124 of 906) ===" lines; a
+section prints from its "SEC. N." heading to the next one.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import re
 import sys
@@ -55,6 +66,29 @@ _LINK_RE = re.compile(
     r"^https://www\.govinfo\.gov/link/(plaw|statute|fr)/([^?#]+)")
 # Pre-1990s Federal Register: one PDF per daily issue, no document number.
 _WHOLE_ISSUE_RE = re.compile(r"/FR-\d{4}-\d{2}-\d{2}\.pdf$")
+
+
+# Citation forms the CLI takes, mapped to jetcite's link-service URLs.
+_CITE_STAT_RE = re.compile(r"^\s*(\d{1,3})\s+Stat\.?\s*(\d+)\b")
+_CITE_FR_RE = re.compile(
+    r"^\s*(\d{1,3})\s+(?:Fed\.\s?Reg\.|FR|F\.\s?R\.)\s*(\d{1,3}(?:,\d{3})+|\d+)")
+_CITE_PLAW_RE = re.compile(
+    r"^\s*(Pub|Priv)[a-z]*\.?\s*L(?:aw)?\.?\s*(?:No\.?\s*)?(\d{1,3})\s*[-\u2011\u2013\u2014]\s*(\d+)",
+    re.IGNORECASE)
+
+
+def cite_link(cite: str) -> str | None:
+    """The govinfo link-service URL for a Stat., Fed. Reg., or Pub. L. cite."""
+    base = "https://www.govinfo.gov/link"
+    if m := _CITE_STAT_RE.match(cite or ""):
+        return f"{base}/statute/{int(m.group(1))}/{int(m.group(2))}?link-type=pdf"
+    if m := _CITE_FR_RE.match(cite or ""):
+        page = int(m.group(2).replace(",", ""))
+        return f"{base}/fr/{int(m.group(1))}/{page}?link-type=pdf"
+    if m := _CITE_PLAW_RE.match(cite or ""):
+        kind = "private" if m.group(1).lower() == "priv" else "public"
+        return f"{base}/plaw/{int(m.group(2))}/{kind}/{int(m.group(3))}?link-type=pdf"
+    return None
 
 
 def pdf_link(url: str | None) -> str | None:
@@ -177,6 +211,19 @@ def _open_pymupdf():
             return None
 
 
+# A Public Law's own section heading, "SEC. 1501.". Headings that open with
+# a quotation mark are text the law inserts into another code -- the ACA's
+# "\u2018\u2018SEC. 5000A." (GPO opens quotations with two left single quotes) is
+# Internal Revenue Code text inside \u00a7 1501 -- so they neither start nor end
+# one of this law's sections.
+_SEC_LEAD = "(?<![A-Za-z\"'\u2018\u2019\u201c\u201d])"
+
+
+def _sec_re(section: str, literal: bool = True) -> re.Pattern:
+    num = re.escape(section) if literal else section
+    return re.compile(_SEC_LEAD + r"SEC\.\s+" + num + r"\.")
+
+
 @dataclass
 class GovDoc:
     """One cited govinfo document and where its pages sit in the PDF."""
@@ -212,12 +259,43 @@ class GovDoc:
         The table of contents lists sections as "Sec. 1501." in mixed case;
         the headings themselves are capitalized, so a case-sensitive match
         skips the contents. A law with a single section has no "SEC." line.
+        A quoted heading is amendment text, not this law's section.
         """
-        rx = re.compile(rf"(?<![A-Za-z])SEC\.\s+{re.escape(section)}\.")
+        rx = _sec_re(section)
         for i, text in enumerate(self.page_texts, 1):
             if rx.search(text):
                 return i
         return None
+
+    def printed_page(self, pdf_page: int) -> int | None:
+        """Printed page of a 1-based PDF page (Stat., Fed. Reg.)."""
+        if self.first_page is None or self.whole_issue:
+            return None
+        return self.first_page + (pdf_page - self.start)
+
+    def section_text(self, section: str) -> tuple[str, int, int] | None:
+        """(text, first PDF page, last PDF page) of a Public Law section:
+        from its "SEC. N." heading to the next section heading."""
+        first = self.section_page(section)
+        if first is None:
+            return None
+        head = _sec_re(section)
+        nxt = _sec_re(r"\d+[A-Za-z]?", literal=False)
+        out, last = [], first
+        for i in range(first, len(self.page_texts) + 1):
+            text = self.page_texts[i - 1]
+            if i == first:
+                text = text[head.search(text).start():]
+                m = nxt.search(text, 4)
+            else:
+                m = nxt.search(text)
+            if m:
+                out.append(text[:m.start()])
+                last = i
+                break
+            out.append(text)
+            last = i
+        return "\n".join(out).strip(), first, last
 
     def url_at(self, pdf_page: int | None) -> str:
         """source_url opened at a PDF page (#page= in any PDF viewer)."""
@@ -253,8 +331,143 @@ def build(link_url: str, cache_dir: Path | None = None,
         try:
             with pymupdf.open(path) as d:
                 doc.n_pages = d.page_count
-                if kind == "plaw":
-                    doc.page_texts = [p.get_text() for p in d]
+                doc.page_texts = [p.get_text() for p in d]
         except Exception as e:  # noqa: BLE001
             print(f"  Warning: could not open {path}: {e}", file=sys.stderr)
     return doc
+
+
+def find_quote(doc: GovDoc, quote: str) -> list[dict]:
+    """Where each searchable run of a quotation appears in the document.
+
+    One dict per run: {"segment", "pages"}, pages as printed ("242") for
+    Stat. and Fed. Reg., as PDF pages ("PDF p. 124") for a Public Law, and
+    "a-b" for a run that crosses a page break. Folding (curly quotes,
+    dashes, line-end hyphens, fi/fl ligatures) matches usreports_pdf.
+    """
+    from usreports_pdf import clean_text, fold, quote_segments
+
+    def label(i: int) -> str:
+        p = doc.printed_page(i)
+        return str(p) if p is not None else f"PDF p. {i}"
+    cleaned = [clean_text(t) for t in doc.page_texts]
+    folded = [fold(t) for t in cleaned]
+    out = []
+    for seg in quote_segments(quote) or [quote.strip()]:
+        f = fold(seg)
+        hits = [label(i) for i, t in enumerate(folded, 1) if f in t]
+        if not hits:
+            # Fold the joined pages, not each page: a word hyphenated across
+            # the break ("be-" / "ginning") only rejoins in the joined text.
+            for i in range(1, len(cleaned)):
+                if f in fold(cleaned[i - 1] + " " + cleaned[i]):
+                    hits.append(f"{label(i)}-{label(i + 1)}")
+        out.append({"segment": seg, "pages": hits})
+    return out
+
+
+def _parse_pages(spec: str) -> list[int]:
+    from usreports_pdf import _parse_pages as parse
+    return parse(spec)
+
+
+def main(argv: list[str] | None = None) -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    ap = argparse.ArgumentParser(
+        description="Print the official govinfo.gov text of Statutes at "
+                    "Large or Federal Register pages, or Public Law "
+                    "sections, and place quotations in it.")
+    ap.add_argument("cite", help='e.g. "124 Stat. 119", "81 Fed. Reg. 31,376",'
+                                 ' "Pub. L. No. 111-148"')
+    ap.add_argument("--pages", default="",
+                    help="Printed pages to print (Stat., Fed. Reg.), e.g. "
+                         "242,244-46. Write Federal Register pages without "
+                         "thousands commas: 31380.")
+    ap.add_argument("--sections", default="",
+                    help="Public Law sections to print, e.g. 1501,1502.")
+    ap.add_argument("--find", action="append", default=[], metavar="QUOTE",
+                    help="Report the page(s) holding a quotation "
+                         "(repeatable). Brackets and ellipses split it into "
+                         "runs searched separately.")
+    ap.add_argument("--cache-dir", help=f"Default: {CACHE_DIR}")
+    ap.add_argument("--json", action="store_true",
+                    help="Emit JSON instead of text.")
+    args = ap.parse_args(argv)
+
+    link = cite_link(args.cite)
+    if not link:
+        print(f"Not a Stat., Fed. Reg., or Pub. L. citation: {args.cite}",
+              file=sys.stderr)
+        return 2
+    if link_kind(link) == "plaw" and int(link.split("/")[5]) < 104:
+        print("govinfo publishes Public Laws from the 104th Congress (1995); "
+              "read the law in the Statutes at Large instead.", file=sys.stderr)
+        return 1
+    cache = Path(args.cache_dir).expanduser() if args.cache_dir else None
+    doc = build(link, cache_dir=cache)
+    if not doc:
+        return 1
+    if doc.whole_issue:
+        print(f"{args.cite}: govinfo publishes this volume of the Federal "
+              f"Register as whole daily issues ({doc.source_url}) and cannot "
+              "page one; not downloaded. The pin and any quotation are "
+              "unconfirmed against the official text.", file=sys.stderr)
+        return 1
+    if not doc.page_texts:
+        print(f"Could not read the text of {doc.source_url} (needs PyMuPDF "
+              "and a successful download).", file=sys.stderr)
+        return 1
+    n = len(doc.page_texts)
+    pages = []
+    for p in _parse_pages(args.pages):
+        ep = doc.pdf_page(p)
+        pages.append({"page": p, "pdf_page": ep,
+                      "text": doc.page_texts[ep - 1] if ep else None})
+    sections = []
+    for sec in [x.strip() for x in args.sections.split(",") if x.strip()]:
+        st = doc.section_text(sec)
+        sections.append({"section": sec, "text": st[0] if st else None,
+                         "pdf_pages": [st[1], st[2]] if st else None})
+    found = [{"quote": q, "runs": find_quote(doc, q)} for q in args.find]
+    if args.json:
+        print(json.dumps({
+            "cite": args.cite, "source_url": doc.source_url, "kind": doc.kind,
+            "first_page": doc.first_page, "last_page": doc.last_page,
+            "pdf_pages": n, "pages": pages, "sections": sections,
+            "found": found}, ensure_ascii=False, indent=1))
+        return 0
+    span = (f"pages {doc.first_page}-{doc.last_page}, "
+            if doc.first_page is not None and doc.last_page else "")
+    print(f"{args.cite}: {span}{n} PDF pages, from {doc.source_url}")
+    vol = args.cite.split()[0]
+    series = {"statute": "Stat.", "fr": "Fed. Reg."}.get(doc.kind, "")
+    for f in found:
+        print(f"\nQuote: {f['quote']}")
+        for r in f["runs"]:
+            where = ", ".join(r["pages"]) or "NOT FOUND in this document"
+            print(f"  {where}: {r['segment']}")
+    for p in pages:
+        if not p["pdf_page"]:
+            print(f"\n=== {vol} {series} {p['page']}: NOT IN THIS DOCUMENT "
+                  f"(pp. {doc.first_page}-{doc.last_page}) ===")
+        else:
+            print(f"\n=== {vol} {series} {p['page']} (PDF page "
+                  f"{p['pdf_page']} of {n}) ===\n{p['text'].strip()}")
+    for sec in sections:
+        if not sec["text"]:
+            print(f"\n=== \u00a7 {sec['section']}: NOT FOUND (no "
+                  f"\"SEC. {sec['section']}.\" heading) ===")
+        else:
+            a, b = sec["pdf_pages"]
+            where = f"PDF page {a}" if a == b else f"PDF pages {a}-{b}"
+            print(f"\n=== \u00a7 {sec['section']} ({where} of {n}) ===\n"
+                  f"{sec['text']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

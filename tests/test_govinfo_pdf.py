@@ -109,3 +109,72 @@ def test_build_degrades_when_govinfo_has_nothing(monkeypatch):
     monkeypatch.setattr(g, "resolve", lambda link, timeout=30: None)
     assert g.build(STAT) is None
     assert g.build("https://example.com/x.pdf") is None
+
+
+# ── Pass 3B CLI pieces ───────────────────────────────────────────
+
+
+def test_cite_link_forms():
+    base = "https://www.govinfo.gov/link"
+    assert g.cite_link("124 Stat. 119") == f"{base}/statute/124/119?link-type=pdf"
+    assert g.cite_link("81 Fed. Reg. 31,376") == f"{base}/fr/81/31376?link-type=pdf"
+    assert g.cite_link("81 FR 31376") == f"{base}/fr/81/31376?link-type=pdf"
+    assert g.cite_link("Pub. L. No. 111-148") == \
+        f"{base}/plaw/111/public/148?link-type=pdf"
+    assert g.cite_link("Priv. L. No. 104-1") == \
+        f"{base}/plaw/104/private/1?link-type=pdf"
+    assert g.cite_link("584 U.S. 414") is None
+
+
+def _plaw(pages):
+    return g.GovDoc(kind="plaw", source_url="u", start=1, n_pages=len(pages),
+                    page_texts=pages)
+
+
+def test_quoted_heading_is_amendment_text_not_a_section():
+    # GPO opens quotations with two left single quotes: the ACA's § 1501
+    # inserts IRC "SEC. 5000A." and runs on past it to SEC. 1502.
+    doc = _plaw(["Sec. 1501. contents",
+                 "SEC. 1501. REQUIREMENT.\n(a) Findings.",
+                 "‘‘SEC. 5000A. REQUIREMENT TO MAINTAIN COVERAGE.",
+                 "end of 1501.\nSEC. 1502. REPORTING.",
+                 "‘‘SEC. 1501. QUOTED, NOT THE HEADING."])
+    text, first, last = doc.section_text("1501")
+    assert (first, last) == (2, 4)
+    assert "5000A" in text and "end of 1501." in text
+    assert "1502" not in text
+    assert doc.section_page("5000A") is None
+
+
+def test_find_quote_labels_printed_pages_and_page_breaks():
+    doc = g.GovDoc(kind="statute", source_url="u", start=1, first_page=242,
+                   n_pages=2, page_texts=[
+                       "an applicable individual shall for each month be-\n",
+                       "ginning after 2013 ensure that the individual is"])
+    runs = g.find_quote(doc, "shall for each month beginning after 2013 ensure")
+    assert runs == [{"segment": "shall for each month beginning after 2013 ensure",
+                     "pages": ["242-243"]}]
+    assert g.find_quote(doc, "applicable individual shall")[0]["pages"] == ["242"]
+    plaw = _plaw(["x", "applicable individual shall"])
+    assert g.find_quote(plaw, "applicable individual shall")[0]["pages"] == \
+        ["PDF p. 2"]
+
+
+def test_cli_prints_pages_and_flags_a_pin_outside(monkeypatch, capsys):
+    doc = g.GovDoc(kind="statute", source_url="u.pdf", start=1, first_page=119,
+                   n_pages=2, page_texts=["124 STAT. 119 text", "124 STAT. 120"])
+    monkeypatch.setattr(g, "build", lambda link, cache_dir=None: doc)
+    assert g.main(["124 Stat. 119", "--pages", "120,500"]) == 0
+    out = capsys.readouterr().out
+    assert "=== 124 Stat. 120 (PDF page 2 of 2) ===" in out
+    assert "=== 124 Stat. 500: NOT IN THIS DOCUMENT (pp. 119-120) ===" in out
+
+
+def test_cli_refuses_whole_issue_and_early_public_laws(monkeypatch, capsys):
+    monkeypatch.setattr(g, "build", lambda link, cache_dir=None: g.GovDoc(
+        kind="fr", source_url="FR-1979-10-31.pdf", start=1, first_page=62713,
+        whole_issue=True))
+    assert g.main(["44 Fed. Reg. 62,713"]) == 1
+    assert "unconfirmed" in capsys.readouterr().err
+    assert g.main(["Pub. L. No. 94-142"]) == 1
+    assert "104th Congress" in capsys.readouterr().err
