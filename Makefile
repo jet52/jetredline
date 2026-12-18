@@ -50,17 +50,39 @@ build-web:
 		skills/jetredline/VERSION \
 		-x "*/__pycache__/*"
 
-# NOTE: jet-hub installs by git clone of this repo's default branch, not from any
-# zip — so a release must push main. The zips are attached for direct uploads
-# (Cowork plugin upload, Projects web bundle, manual skill drop).
+# NOTE: jet-hub pins each plugin to a release TAG and bumps the pin from
+# /releases/latest, so plugin users get a build once its GitHub release is
+# published. The zips are attached for direct uploads (Cowork plugin upload,
+# Projects web bundle, manual skill drop).
+#
+# The tag push triggers .github/workflows/release.yml, which creates the
+# release and attaches all three zips (stamping the version and date into
+# SKILL.md first). That workflow is the ONLY thing that creates the release.
+# This target used to run `gh release create` too, and the two raced: on
+# v4.37.0 the workflow won, the local create collided with its assets
+# ("ReleaseAsset.name already exists") and make exited with an error after a
+# good release. Now: tag, push, wait for the tag's workflow run, then verify
+# the assets (check-assets re-uploads any missing zip from this local build).
+# package-all still runs first, so a broken build fails before anything is
+# tagged.
+#
+# Do not "make -n release" to preview this: the recipe calls $(MAKE), and
+# make runs any such line even under -n, so it really tags and pushes.
 release: version-check package-all
-	@VERSION=$$(cat skills/jetredline/VERSION) && \
-	git tag -a "v$$VERSION" -m "Release v$$VERSION" && \
+	@VERSION=$$(cat skills/jetredline/VERSION) && TAG="v$$VERSION" && \
+	git tag -a "$$TAG" -m "Release $$TAG" && \
 	git push origin main && \
-	git push origin "v$$VERSION" && \
-	gh release create "v$$VERSION" $(SKILL_ZIP) $(PLUGIN_ZIP) $(WEB_ZIP) --title "v$$VERSION" --generate-notes && \
-	$(MAKE) --no-print-directory check-assets TAG="v$$VERSION" ASSETS="$(SKILL_ZIP) $(PLUGIN_ZIP) $(WEB_ZIP)" && \
-	echo "Released v$$VERSION"
+	git push origin "$$TAG" && \
+	echo "Waiting for the Release workflow to publish $$TAG ..." && \
+	RUN="" && for i in $$(seq 1 30); do \
+	  RUN=$$(gh run list --workflow release.yml --branch "$$TAG" --event push \
+	         --limit 1 --json databaseId --jq '.[0].databaseId // empty'); \
+	  [ -n "$$RUN" ] && break; sleep 4; \
+	done && \
+	{ [ -n "$$RUN" ] || { echo "FAIL: no Release workflow run started for $$TAG"; exit 1; }; } && \
+	gh run watch "$$RUN" --exit-status >/dev/null && \
+	$(MAKE) --no-print-directory check-assets TAG="$$TAG" ASSETS="$(SKILL_ZIP) $(PLUGIN_ZIP) $(WEB_ZIP)" && \
+	echo "Released $$TAG"
 
 # `gh release create` exits 0 after silently skipping an asset: v4.19.1 was
 # handed all three zips, attached only the plugin and web ones, and reported
