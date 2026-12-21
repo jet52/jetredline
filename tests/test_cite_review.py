@@ -1320,6 +1320,111 @@ class TestMissingPinpoint:
 
 
 # ---------------------------------------------------------------------------
+# Pinpoint ranges
+#
+# "Id. ¶¶ 12-19" opened at ¶ 12 of a 13-paragraph opinion with no warning, and
+# a passage recorded for "7-9" was never shown.
+# ---------------------------------------------------------------------------
+
+class TestPinRanges:
+    LEAD = "[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 3, 10 N.W.3d 500. "
+
+    def _last(self, opinion, passages=None, sources_dir=None):
+        from cite_check import scan_opinion
+        return _data(_build_html(
+            "t", scan_opinion(opinion, sources_dir=sources_dir),
+            _split_paragraphs(opinion), "k", opinion, passages=passages))[-1]
+
+    def _with_text(self, tmp_path, pin, gap=None):
+        from cite_check import source_path
+        source_path("2024 ND 156", tmp_path).write_text("\n\n".join(
+            f"[¶{n}] Text of paragraph {n}." for n in range(1, 14) if n != gap))
+        return self._last(self.LEAD + f"Id. {pin}.\n", sources_dir=str(tmp_path))
+
+    def _with_ledger(self, pin, *keys):
+        return self._last(self.LEAD + f"Id. {pin}.\n", passages=[
+            {"cite": "2024 ND 156", "paragraph": k, "text": f"[¶{k}] text {k}"}
+            for k in keys])
+
+    @pytest.mark.parametrize("value, span", [
+        ("7", (7, 7)), ("7-9", (7, 9)), ("¶¶ 7–9", (7, 9)), ("¶7-¶9", (7, 9)),
+        ("at 776-77", (776, 777)), ("107-09", (107, 109)), ("744 n.3", (744, 744)),
+        ("*6-*7", (6, 7)), ("1,521-1,523", (1521, 1523)), ("9-7", (9, 9)),
+        ("", None), (None, None), (7, (7, 7)),
+    ])
+    def test_span(self, value, span):
+        from cite_review import _pin_span
+        assert _pin_span(value) == span
+
+    @pytest.mark.parametrize("key", ["7, 12", "n.2", "7 n.2", "Syllabus 2"])
+    def test_ledger_key_that_is_not_one_pinpoint_matches_nothing(self, key):
+        from cite_review import _pin_span
+        assert _pin_span(key, whole=True) is None
+
+    def test_range_inside_the_opinion_is_untouched(self, tmp_path):
+        d = self._with_text(tmp_path, "¶¶ 11-13")
+        assert d["pin_missing"] is None
+        assert d["ndlaw_url"].endswith("#p11")
+
+    def test_range_running_past_the_end_is_flagged_and_still_opens(self, tmp_path):
+        d = self._with_text(tmp_path, "¶¶ 12-19")
+        assert "¶¶ 14-19 are not in this opinion" in d["pin_missing"]
+        assert "ends at ¶ 13" in d["pin_missing"]
+        assert d["pin_warning"] == d["pin_missing"]
+        assert d["ndlaw_url"].endswith("#p12")
+
+    def test_one_paragraph_past_the_end(self, tmp_path):
+        d = self._with_text(tmp_path, "¶¶ 12-14")
+        assert "¶ 14 is not in this opinion" in d["pin_missing"]
+
+    def test_range_wholly_past_the_end_has_no_anchor(self, tmp_path):
+        d = self._with_text(tmp_path, "¶¶ 15-19")
+        assert "¶¶ 15-19 are not in this opinion" in d["pin_missing"]
+        assert "#" not in d["ndlaw_url"]
+
+    def test_gap_in_the_source_numbering_proves_nothing(self, tmp_path):
+        assert self._with_text(tmp_path, "¶¶ 7-9", gap=8)["pin_missing"] is None
+
+    def test_range_in_a_list_is_checked(self, tmp_path):
+        opinion = self.LEAD + "Id. ¶¶ 7, 12-15.\n"
+        self._with_text(tmp_path, "¶ 7")
+        d = self._last(opinion, sources_dir=str(tmp_path))
+        assert "¶¶ 14-15 are not in this opinion" in d["pin_missing"]
+
+    def test_passage_recorded_for_each_paragraph(self):
+        d = self._with_ledger("¶¶ 7-9", "9", "7", "8", "12")
+        assert d["passage"] == "[¶7] text 7\n\n[¶8] text 8\n\n[¶9] text 9"
+        assert d["passage_gap"] is None
+
+    @pytest.mark.parametrize("key", ["7-9", "7–9", "¶¶ 7-9"])
+    def test_passage_recorded_for_the_range(self, key):
+        d = self._with_ledger("¶¶ 7-9", key)
+        assert d["passage"].endswith(f"text {key}") and d["passage_gap"] is None
+
+    def test_single_pinpoint_inside_a_recorded_range(self):
+        assert self._with_ledger("¶ 8", "7-9")["passage"].endswith("text 7-9")
+        # Its own entry is closer.
+        assert self._with_ledger("¶ 8", "7-9", "8")["passage"].endswith("text 8")
+
+    def test_paragraphs_with_no_passage_are_named(self):
+        d = self._with_ledger("¶¶ 7-11", "8", "9")
+        assert d["passage"] == "[¶8] text 8\n\n[¶9] text 9"
+        assert d["passage_gap"] == "¶ 7, ¶¶ 10-11"
+
+    def test_no_overlap_shows_nothing(self):
+        d = self._with_ledger("¶¶ 7-9", "3", "12")
+        assert (d["passage"], d["passage_gap"]) == (None, None)
+
+    def test_page_range(self):
+        opinion = "[¶1] Koller v. State, 512 N.W.2d 470, 477-78 (N.D. 1994).\n"
+        entry = {"cite": "512 N.W.2d 470", "text": "quoted text"}
+        d = self._last(opinion, passages=[{**entry, "page": "477-78"}])
+        assert (d["passage"], d["passage_gap"]) == ("quoted text", None)
+        d = self._last(opinion, passages=[{**entry, "page": "478"}])
+        assert (d["passage"], d["passage_gap"]) == ("[*478] quoted text", "page 477")
+
+
+# ---------------------------------------------------------------------------
 # Pinpoint lists
 #
 # "Id. ¶¶ 7, 12" opened at ¶ 7 and never offered ¶ 12: the reviewer could mark

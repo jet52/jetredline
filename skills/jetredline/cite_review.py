@@ -1078,8 +1078,37 @@ def _source_paragraphs(markdown: str) -> set[int]:
     return {int(n) for n in _SOURCE_PARA_RE.findall(markdown)}
 
 
-def _missing_pin_note(pin_anchor: str | None,
-                      paras: set[int] | None) -> str | None:
+_PIN_SPAN = r"\*?(\d+)(?:\s*[-–—]\s*[¶*]?\s*(\d+))?"
+_PIN_SPAN_RE = re.compile(_PIN_SPAN)
+_LEDGER_SPAN_RE = re.compile(r"\s*(?:¶{1,2}|at|pp?\.)?\s*" + _PIN_SPAN + r"\s*")
+
+
+def _pin_span(value, whole: bool = False) -> tuple[int, int] | None:
+    """The first and last number a pinpoint names: "¶ 7-9" -> (7, 9).
+
+    One number is a range of itself. A shortened end is filled out ("776-77"
+    -> 776, 777), and an end before its start is dropped. ``whole`` accepts
+    only a value that is nothing but a pinpoint, for reading a ledger key.
+    """
+    s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", str(value or ""))
+    m = _LEDGER_SPAN_RE.fullmatch(s) if whole else _PIN_SPAN_RE.search(s)
+    if not m:
+        return None
+    first, last = m.group(1), m.group(2) or m.group(1)
+    if len(last) < len(first):
+        last = first[:-len(last)] + last
+    return int(first), max(int(first), int(last))
+
+
+def _span_label(first: int, last: int, para: bool = True) -> str:
+    """"¶ 7", "¶¶ 7-9"; for pages "page 776", "pages 776-777"."""
+    if first == last:
+        return f"¶ {first}" if para else f"page {first}"
+    return f"{'¶¶' if para else 'pages'} {first}-{last}"
+
+
+def _missing_pin_note(pin_anchor: str | None, paras: set[int] | None,
+                      pin_last: int | None = None) -> str | None:
     """Say so when a ¶ pinpoint is not in the authority's own text.
 
     A pin to ¶ 14 of an opinion that ends at ¶ 13 gives the source pane no
@@ -1088,10 +1117,20 @@ def _missing_pin_note(pin_anchor: str | None,
     settles it: the pin lies past the last numbered paragraph, or the text's
     numbering runs 1..N unbroken and the pin is not in it. A text with gaps
     in its own markers proves nothing about a paragraph inside the gap.
+
+    ``pin_last`` is the end of a range. A range that starts inside the opinion
+    and runs past its end can still be shown, but not all of it exists.
     """
     if not pin_anchor or not paras or not pin_anchor.isdigit():
         return None
     n, last = int(pin_anchor), max(paras)
+    end = max(n, pin_last or n)
+    if end > n and end > last:
+        gone = _span_label(max(n, last + 1), end)
+        verb = "is" if gone.startswith("¶ ") else "are"
+        return (f"{gone} {verb} not in this opinion: its text ends at "
+                f"¶ {last}. The draft cites {_span_label(n, end)}; check the "
+                "paragraph numbers.")
     if n in paras:
         return None
     if n > last or (n >= 1 and len(paras) == last):
@@ -3274,6 +3313,10 @@ _JS = """\
         '<div class="passage-caption">Passage retrieved during citation ' +
         'verification' + (d.pinpoint ? ' (' + esc(d.pinpoint) + ')' : '') +
         ' — full text not embedded</div>' +
+        (d.passage_gap
+          ? '<div class="pin-missing">&#x26a0; The citation check recorded no text for ' +
+            esc(d.passage_gap) + '</div>'
+          : '') +
         '<blockquote>' + esc(d.passage) + '</blockquote></div>';
       markQuotes(srcBody.querySelector('blockquote'), d.quotes, null);
     }
@@ -4147,33 +4190,50 @@ def _assign_short_names(entries: list[dict]) -> None:
         e["short_name"] = _short_case_name(cap)
 
 
-def _find_passage(passages: list[dict], cite: str,
-                  pin_anchor: str | None, pin_page: str | None) -> str | None:
+def _find_passage(passages: list[dict], cite: str, para_span: tuple[int, int] | None,
+                  page_span: tuple[int, int] | None) -> tuple[str | None, str | None]:
     """Find a Pass 3B verification passage for a citation occurrence.
+
+    Returns (text, what the pinpoint names that the ledger has no text for).
 
     ``passages`` is a list of {"cite", "paragraph"|"page", "text"} objects
     written by the Pass 3B subagent as it verifies pinpoints. Matching is by
     citation (any short whitespace variance tolerated) plus the paragraph or
-    page number; a cite-level passage (no paragraph/page) matches when the
+    page numbers; a cite-level passage (no paragraph/page) matches when the
     occurrence has no pinpoint either.
+
+    A range may be recorded whole ("7-9") or one paragraph at a time, and a
+    single pinpoint may fall inside a recorded range. The closest single
+    entry that holds the whole pinpoint wins; failing that, the entries that
+    hold parts of it are joined in order.
     """
     want_cite = _via_key(cite)
-    want_page = None
-    if pin_page:
-        m = re.search(r"\d+", pin_page)
-        want_page = m.group(0) if m else None
-    for p in passages:
-        if _via_key(str(p.get("cite", ""))) != want_cite:
+    mine = [p for p in passages if _via_key(str(p.get("cite", ""))) == want_cite]
+    want = para_span or page_span
+    if not want:
+        return next((p.get("text") for p in mine
+                     if not p.get("paragraph") and not p.get("page")), None), None
+    key = "paragraph" if para_span else "page"
+    found = [(span, p["text"]) for p in mine
+             if p.get("text") and (span := _pin_span(p.get(key), whole=True))]
+    holds = [f for f in found if f[0][0] <= want[0] and want[1] <= f[0][1]]
+    if holds:
+        return min(holds, key=lambda f: f[0][1] - f[0][0])[1], None
+
+    texts, gaps, at = [], [], want[0]    # at: the first number not yet covered
+    for (first, last), text in sorted(found, key=lambda f: f[0]):
+        if last < at or first > want[1]:
             continue
-        para = str(p.get("paragraph", "") or "")
-        page = str(p.get("page", "") or "")
-        if pin_anchor and para == pin_anchor:
-            return p.get("text")
-        if want_page and page == want_page:
-            return p.get("text")
-        if not pin_anchor and not want_page and not para and not page:
-            return p.get("text")
-    return None
+        if first > at:
+            gaps.append(_span_label(at, first - 1, bool(para_span)))
+        mark = f"[{'¶' if para_span else '*'}{first}]"
+        texts.append(text if text.lstrip().startswith(mark) else f"{mark} {text}")
+        at = last + 1
+    if not texts:
+        return None, None
+    if at <= want[1]:
+        gaps.append(_span_label(at, want[1], bool(para_span)))
+    return "\n\n".join(texts), ", ".join(gaps) or None
 
 
 _QTRANS = str.maketrans({"‘": "'", "’": "'", "“": '"',
@@ -4558,31 +4618,28 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
         # Anchors for scrolling the embedded source: opinion ¶ markers, or —
         # for page pinpoints like "at 776" — the [*776] star-page marker in
         # the cached markdown (#pg-N locally, #starN on ndlaw.org). A range
-        # pin ("at 776-77") anchors on its first page.
-        pin_anchor = None
+        # pin ("¶¶ 7-9", "at 776-77") anchors on its first number.
+        para_span = page_span = None
         if c.get("pin_paragraph"):
-            m = re.search(r"\d+", c["pin_paragraph"])
-            pin_anchor = m.group(0) if m else None
+            para_span = _pin_span(c["pin_paragraph"])
         elif pinpoint and "¶" in pinpoint:
-            m = re.search(r"\d+", pinpoint)
-            pin_anchor = m.group(0) if m else None
-        page_anchor = None
-        if pin_anchor is None:
+            para_span = _pin_span(pinpoint)
+        if para_span is None:
             page_src = c.get("pin_page")
             if not page_src and pinpoint and re.match(r"(?i)at\s+\*?\d", pinpoint):
                 page_src = pinpoint
-            if page_src:
-                m = re.search(r"\d+", page_src)
-                page_anchor = m.group(0) if m else None
+            page_span = _pin_span(page_src)
+        pin_anchor = str(para_span[0]) if para_span else None
+        page_anchor = str(page_span[0]) if page_span else None
         via = via_map.get(_via_key(norm)) or via_map.get(_via_key(c["cite_text"]))
         if not via and meta.get("via"):
             via = meta["via"]
         # Verification passage (Pass 3B ledger): the exact text the cite
         # check relied on. Shown when no full source text is embedded.
-        passage = None
+        passage = passage_gap = None
         if not has_source:
-            passage = _find_passage(passages, parent_norm or norm,
-                                    pin_anchor, c.get("pin_page"))
+            passage, passage_gap = _find_passage(
+                passages, parent_norm or norm, para_span, page_span)
         # The draft's quotations, to mark in the embedded text.
         quotes: list[str] = []
         cite_pos = c.get("cite_position", c.get("position"))
@@ -4597,12 +4654,16 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
         # resolves to the cite it refers back to) but carrying THIS entry's
         # pinpoint, so every occurrence opens at its own ¶.
         # A ¶ pin the authority's own text does not contain: no fragment
-        # (it would scroll nowhere) and a note in the pane instead.
-        pin_missing = _missing_pin_note(pin_anchor, source_paras.get(lp))
+        # (it would scroll nowhere) and a note in the pane instead. A range
+        # whose start exists keeps its fragment and gets the note.
+        paras = source_paras.get(lp)
+        pin_missing = _missing_pin_note(
+            pin_anchor, paras, para_span[1] if para_span else None)
+        no_anchor = bool(_missing_pin_note(pin_anchor, paras))
         ndlaw_url = None
         if ndlaw_base and _ndlaw_eligible(c, meta):
             ndlaw_url = _ndlaw_url(authority,
-                                   None if pin_missing else pin_anchor,
+                                   None if no_anchor else pin_anchor,
                                    ndlaw_base, page_anchor=page_anchor)
         # Local-PDF authority (an obscure source dropped as a PDF in the
         # project dir, declared in sources-meta): same viewer treatment as
@@ -4703,6 +4764,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             "source_key": lp if has_source else None,
             "source_trust": trust_map.get(lp) if has_source else None,
             "passage": passage,
+            "passage_gap": passage_gap,
             "quotes": quotes,
             "via": via,
         })

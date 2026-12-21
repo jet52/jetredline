@@ -61,7 +61,7 @@ search is still an ordinary call.
 If the caller says an ndlaw MCP server is connected (its tools may sit under `mcp__ndlaw__`, `mcp__claude_ai_ndlaw__`, or another prefix), prefer it to the web for ND rule text, statute text, and opinion pinpoints. **Load each tool's schema with `ToolSearch` (`select:<full tool name>`) before its first call**, and call with keyword arguments, exactly:
 
 - `lookup_authority(citation=<rule, statute, or constitution cite>, as_of_date=<YYYY-MM-DD, optional>)` — current or as-of text of N.D.R.App.P., N.D.R.Civ.P., N.D.C.C., and the constitution
-- `get_pinpoint(citation=<ND cite>, paragraph=<integer>)` — read a cited ¶
+- `get_pinpoint(citation=<ND cite>, paragraph=<integer>)` — read a cited ¶; when the loaded schema lets `paragraph` be a string, `"7-9"` reads a range in one call, and otherwise make one call for each ¶
 - `verify_quotation(citation=<ND cite>, quote=<exact quoted text>)` — the text argument is **`quote`**, not `quotation`; `verbatim: true` with `alterations` or `spacing_differs` is still verbatim; on an older server a `verbatim: false` with `similarity` ≥ 0.95 usually means a bracketed alteration or OCR spacing, so read `differences` before calling it a discrepancy
 - `verify_citation(query=<cite>, expected_case_name=<name as written>)`
 
