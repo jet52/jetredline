@@ -1116,8 +1116,13 @@ def _ndlaw_eligible(cite: dict, meta: dict) -> bool:
     N.W.2d, which jetcite classifies as a regional reporter with jurisdiction
     ``us`` — correct, the reporter is regional. The reporter alone cannot
     stand in, because N.W.2d also carries six other states.
+
+    The same metadata file also holds entries that did not come from the
+    corpus: a local PDF named for an out-of-state opinion, say. Those carry
+    another ``via`` and prove nothing about ndlaw.
     """
-    return cite.get("jurisdiction") == "nd" or bool(meta)
+    return (cite.get("jurisdiction") == "nd"
+            or bool(meta) and meta.get("via", "ndlaw") == "ndlaw")
 
 
 _ND_OPINION_PDF_RE = re.compile(r"/supreme-court/opinions/\d+$")
@@ -3068,6 +3073,10 @@ _JS = """\
         title: 'Fetched under this reporter cite only because the draft paired '
              + 'it with another citation. Confirms the draft\\'s assertion, not '
              + 'the pairing — verify the parallel cite independently.'};
+      if (t.origin === 'supplied') return {
+        badge: 'supplied',
+        title: 'Text from a copy supplied for this case'
+             + (t.label ? ' (' + t.label + ')' : '') + '. Readable with no network.'};
       if (t.origin === 'ndlaw-corpus') return {
         badge: 'corpus',
         title: 'Text from the ndlaw corpus, which carries validation fixes '
@@ -3560,7 +3569,8 @@ _JS = """\
       }});
     if (sourceHtml) modes.push({
       key: 'local',
-      label: siteLink && (d.source_trust || {}).origin === 'web-fetch' && d.url_label
+      label: (d.source_trust || {}).label ? d.source_trust.label
+        : siteLink && (d.source_trust || {}).origin === 'web-fetch' && d.url_label
         ? d.url_label + ' text' : 'Local reference',
       badge: localBadge(d).badge, badgeTitle: localBadge(d).title,
       url: siteLink, render: renderLocal});

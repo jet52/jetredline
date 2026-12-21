@@ -86,7 +86,10 @@ def write_source(path: Path, text: str, meta: dict) -> None:
 def source_trust(path: str | Path) -> dict:
     """What a file in the sources directory may be relied on for.
 
-      origin         "ndlaw-corpus", "web-fetch", or "unknown" (no sidecar).
+      origin         "ndlaw-corpus", "web-fetch", "supplied" (a copy someone
+                     provided, such as a Westlaw download), or "unknown" (no
+                     sidecar).
+      label          What to call the source on the page ("Westlaw"), or None.
       fetched        ISO timestamp, or None.
       pairing_basis  "asserted-by-source" when the fetch reached this opinion
                      only through a parallel cite the draft itself paired.
@@ -102,9 +105,10 @@ def source_trust(path: str | Path) -> dict:
     origin = meta.get("origin") or "unknown"
     return {
         "origin": origin,
+        "label": meta.get("label"),
         "fetched": meta.get("fetched"),
         "pairing_basis": basis,
-        "confirms": origin in ("ndlaw-corpus", "web-fetch") and basis is None,
+        "confirms": origin in ("ndlaw-corpus", "web-fetch", "supplied") and basis is None,
     }
 
 

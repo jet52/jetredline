@@ -721,6 +721,13 @@ class TestNdlawEligibility:
         assert not _ndlaw_eligible(cite, {})
         assert _ndlaw_eligible(cite, {"case_name": "State v. Hersch"})
 
+    def test_local_file_metadata_is_not_a_corpus_hit(self):
+        """An out-of-state opinion supplied as a PDF opened on ndlaw.org's 404 page."""
+        cite = {"jurisdiction": "us", "normalized": "2022 WL 9999999"}
+        assert not _ndlaw_eligible(cite, {"via": "local", "pdf": "slip.pdf"})
+        assert _ndlaw_eligible(cite, {"via": "ndlaw"})
+        assert _ndlaw_eligible(cite, {"case_name": "State v. Baker"})
+
     def test_regional_reporter_alone_never_qualifies(self):
         """N.W.2d carries six states besides North Dakota; a guess here would
         iframe ndlaw's 404 page instead of the authority."""
