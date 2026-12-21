@@ -184,6 +184,11 @@ def to_legacy_dict(c: Citation) -> dict:
         "position": c.position,
     }
 
+    if c.pins:
+        # "¶¶ 7, 12": one entry, several places. Positions index the same text
+        # as "position".
+        entry["pins"] = [p.to_dict() for p in c.pins]
+
     if official_pdf_url:
         entry["official_pdf_url"] = official_pdf_url
 

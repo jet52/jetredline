@@ -11,23 +11,17 @@ from dataclasses import replace
 
 from jetcite.models import Citation, CitationType
 from jetcite.patterns import get_matchers
+from jetcite.pin_lists import (
+    TRAILING_FULL_CITE_PIN,
+    attach_pin_lists,
+    pin_list_end,
+)
 from jetcite.resolver import resolve_nd_opinion_urls
 
 
 _ND_NEUTRAL_NORM = re.compile(r"^[12]\d{3} ND(?: App)? \d{1,3}$")
 # A page pin cite trailing a reporter cite: ", 360" / ", 360-62" / ", 360, 365".
 _TRAILING_PAGE_PIN = re.compile(r"^\s*,\s*\d+(?:\s*[-–]\s*\d+)?")
-
-# A full cite's own trailing page pin: "259 N.W.2d 621, 627 (N.D. 1977)",
-# with an optional footnote ("501 N.W.2d 739, 744 n.3" / "nn.3-4"). The
-# letter lookahead refuses ", 627 N.W.2d" and ", 627 U.S." — a number
-# followed by letters (or §) is the next citation's volume or a statute, not
-# a pin; the footnote alternative is matched before that lookahead applies.
-# The (?![0-9]) digit boundary keeps the engine from backtracking a blocked
-# "627" down to "62" to dodge that lookahead.
-_TRAILING_FULL_CITE_PIN = re.compile(
-    r"^\s*,\s*(\d+(?:\s*[-–]\s*\d+)?"
-    r"(?:\s*nn?\.\s*\d+(?:\s*[-–]\s*\d+)?)?)(?![0-9])(?!\s*[A-Za-z§])")
 
 
 def _capture_trailing_page_pins(citations: list[Citation], text: str) -> None:
@@ -40,14 +34,14 @@ def _capture_trailing_page_pins(citations: list[Citation], text: str) -> None:
     cite — same statute as _flag_improper_parallel_pincite: no existing
     match, raw_text, or offset changes. Stored as ``pinpoint = "at 627"``,
     matching the pin-cite pinpoint style. Multi-page pins ("627, 630") keep
-    their first page; ¶-pinned cites (neutral form) already carry a pinpoint
-    and are left alone.
+    their first page here; pin_lists.py records the rest. ¶-pinned cites
+    (neutral form) already carry a pinpoint and are left alone.
     """
     for c in citations:
         if c.cite_type != CitationType.CASE or c.is_pin_cite or c.pinpoint:
             continue
         after = text[c.position + len(c.raw_text):]
-        m = _TRAILING_FULL_CITE_PIN.match(after)
+        m = TRAILING_FULL_CITE_PIN.match(after)
         if m:
             c.pinpoint = f"at {m.group(1)}"
 
@@ -93,7 +87,8 @@ def _separator_verdict(text: str, cite_a: Citation, cite_b: Citation) -> str | N
     (``State v. Albertson, 20 N.D. 512; 128 N.W. 1122``), and the "suspected"
     verdict is how that reaches the caller — recorded, never asserted.
     """
-    between = text[cite_a.position + len(cite_a.raw_text):cite_b.position]
+    # A pinpoint list is read past whole ("¶¶ 9, 12, 15"), not re-parsed here.
+    between = text[pin_list_end(cite_a):cite_b.position]
     stripped = between.strip()
 
     # Must be a short separator — a comma or semicolon, or a pinpoint between
@@ -994,6 +989,9 @@ def scan_text(
     # Sort by position in source text
     all_citations.sort(key=lambda c: c.position)
 
+    # Pinpoint lists first: the parallel test reads the gap after them.
+    attach_pin_lists(all_citations + repeats, text)
+
     # Detect parallel citations (authority-level: first occurrences only)
     _detect_parallel_citations(all_citations, text)
 
@@ -1051,6 +1049,7 @@ def scan_text(
                 linked.append(rep)
             antecedents = sorted(occurrences + linked, key=lambda c: c.position)
         pins = _resolve_pin_cites(pin_candidates, antecedents, text)
+        attach_pin_lists(pins, text)
         _inherit_pin_sources(pins, antecedents)
         return apply_links(_restore_printed(
             sorted(occurrences + pins, key=lambda c: c.position), printed),

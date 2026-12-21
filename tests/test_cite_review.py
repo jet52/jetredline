@@ -1313,6 +1313,117 @@ class TestMissingPinpoint:
 
 
 # ---------------------------------------------------------------------------
+# Pinpoint lists
+#
+# "Id. ¶¶ 7, 12" opened at ¶ 7 and never offered ¶ 12: the reviewer could mark
+# the citation verified without knowing half of it had not been shown.
+# ---------------------------------------------------------------------------
+
+class TestPinLists:
+    OPINION = (
+        "[¶1] See Fiebiger v. Anderson, 2024 ND 156, ¶ 3, 10 N.W.3d 500. The "
+        "board gave “full notice,” after which the owner “had ample "
+        "time.” Id. ¶¶ 7, 12. The rule is settled.\n")
+
+    def _data_for(self, tmp_path, opinion, last_para=13, **kw):
+        from unittest.mock import patch
+        from cite_check import scan_opinion, source_path
+        with patch("jetcite.scanner.resolve_nd_opinion_urls"):
+            source_path("2024 ND 156", tmp_path).write_text("\n\n".join(
+                f"[¶{n}] Text of paragraph {n}." for n in range(1, last_para + 1)))
+            ents = scan_opinion(opinion, sources_dir=str(tmp_path))
+        return _data(_build_html("t", ents, _split_paragraphs(opinion), "k",
+                                 opinion, **kw))
+
+    def _list(self, data):
+        return [d for d in data if d["pin_list"]]
+
+    def test_each_pinpoint_is_its_own_entry(self, tmp_path):
+        first, second = self._list(self._data_for(tmp_path, self.OPINION))
+        assert [first["pin_anchor"], second["pin_anchor"]] == ["7", "12"]
+        assert first["ndlaw_url"].endswith("#p7")
+        assert second["ndlaw_url"].endswith("#p12")
+        assert first["authority"] == second["authority"] == "2024 ND 156"
+        assert first["source_key"] == second["source_key"] is not None
+
+    def test_entries_have_distinct_review_state(self, tmp_path):
+        first, second = self._list(self._data_for(tmp_path, self.OPINION))
+        assert first["position"] != second["position"]
+        # The first is what it was before lists were split.
+        assert first["cite_text"] == "Id. ¶¶ 7"
+        assert first["position"] == self.OPINION.index("Id. ¶¶")
+        assert second["cite_text"] == "Id. ¶¶ 7, 12 [¶ 12]"
+
+    def test_highlight_offsets_fall_on_the_pinpoint(self, tmp_path):
+        for d, value in zip(self._list(self._data_for(tmp_path, self.OPINION)),
+                            ("7", "12")):
+            pl = d["pin_list"]
+            assert pl["text"] == "Id. ¶¶ 7, 12"
+            assert pl["text"][pl["start"]:pl["start"] + pl["length"]] == value
+
+    def test_same_list_twice_in_a_paragraph(self, tmp_path):
+        opinion = self.OPINION.rstrip() + " So we held. Id. ¶¶ 7, 12.\n"
+        rows = self._list(self._data_for(tmp_path, opinion))
+        assert [d["pin_list"]["occurrence"] for d in rows] == [0, 0, 1, 1]
+        assert [d["occurrence"] for d in rows] == [0, 0, 1, 1]
+
+    def test_every_member_is_checked_for_existence(self, tmp_path):
+        opinion = self.OPINION.replace("7, 12", "7, 99")
+        first, second = self._list(self._data_for(tmp_path, opinion))
+        assert first["pin_missing"] is None
+        assert "¶ 99 is not in this opinion" in second["pin_missing"]
+
+    def test_page_list(self, tmp_path):
+        opinion = ("[¶1] Koller v. State, 512 N.W.2d 470, 477, 480 "
+                   "(N.D. 1994). Id. at 478, 481-82.\n")
+        rows = self._list(self._data_for(tmp_path, opinion))
+        assert [d["page_anchor"] for d in rows] == ["477", "480", "478", "481"]
+
+    def test_passage_found_for_each_member(self, tmp_path):
+        from cite_check import scan_opinion
+        passages = [{"cite": "2024 ND 156", "paragraph": n, "text": f"text {n}"}
+                    for n in ("7", "12")]
+        data = _data(_build_html("t", scan_opinion(self.OPINION),
+                                 _split_paragraphs(self.OPINION), "k",
+                                 self.OPINION, passages=passages))
+        assert [d["passage"] for d in self._list(data)] == ["text 7", "text 12"]
+
+    def test_old_marks_land_on_the_first_member_only(self, tmp_path):
+        import review_state as rs
+        data = self._data_for(tmp_path, self.OPINION)
+        old = {"schema": rs.SCHEMA, "schema_version": rs.SCHEMA_VERSION,
+               "entries": [{"kind": "cite", "cite_text": "Id. ¶¶ 7",
+                            "para_num": 1, "occurrence": 0,
+                            "status": "verified", "notes": ""}]}
+        restored = rs.build_restore(old, data)
+        first, _ = self._list(data)
+        assert list(restored.state) == [f"p{first['position']}"]
+
+    def test_marks_on_each_member_round_trip(self, tmp_path):
+        import review_state as rs
+        data = self._data_for(tmp_path, self.OPINION)
+        rows = self._list(data)
+        saved = {"schema": rs.SCHEMA, "schema_version": rs.SCHEMA_VERSION,
+                 "entries": [{"kind": "cite", "cite_text": d["cite_text"],
+                              "para_num": d["para_num"],
+                              "occurrence": d["occurrence"],
+                              "status": s, "notes": ""}
+                             for d, s in zip(rows, ("verified", "flagged"))]}
+        got = rs.build_restore(saved, data).state
+        assert [got[f"p{d['position']}"]["status"] for d in rows] == [
+            "verified", "flagged"]
+
+    def test_single_pinpoint_and_bad_offsets_are_left_alone(self, tmp_path):
+        from cite_review import _expand_pin_lists
+        single = {"cite_text": "Id. ¶ 7", "position": 0}
+        moved = {"cite_text": "Id. ¶¶ 7", "position": 3, "pins": [
+            {"value": "7", "kind": "paragraph", "position": 10, "length": 1},
+            {"value": "12", "kind": "paragraph", "position": 13, "length": 2}]}
+        assert _expand_pin_lists([single, moved], "Some other text entirely") == [
+            single, moved]
+
+
+# ---------------------------------------------------------------------------
 # U.S. Reports official-print extracts
 #
 # The bound volumes (vols 579-587) are one 700-1,200 page PDF each; linking

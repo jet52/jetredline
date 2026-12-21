@@ -2342,6 +2342,10 @@ main { display:flex; flex:1; overflow:hidden; }
   border-radius:3px; border-bottom:2px solid var(--cite-hl-border);
   animation: cite-flash 0.6s ease-out;
 }
+/* A citation with several pinpoints: the whole list is marked lightly, and
+   .cite-hl falls on the one pinpoint the source pane is showing. */
+.cite-ctx { border-bottom:2px dashed var(--cite-hl-border); padding:2px 0; }
+.cite-ctx .cite-hl { font-weight:700; padding:2px 3px; }
 @keyframes cite-flash {
   0% { background:#e8b93100; }
   30% { background:#e8b931aa; }
@@ -2799,11 +2803,16 @@ _JS = """\
       const cs = getCiteState(i);
       item.innerHTML =
         '<div class="dot' + (cs.status ? ' ' + cs.status : '') + '"></div>' +
-        '<span class="lbl">' + escWithItalics(d.cite_text) +
+        // A pinpoint of a list leads with the pinpoint: the rows share the
+        // rest, and a narrow sidebar cuts the end off.
+        '<span class="lbl">' + (d.pin_list
+          ? '<b>' + esc(d.pin_list.label) + '</b> · ' + escWithItalics(d.pin_list.text)
+          : escWithItalics(d.cite_text)) +
         (d.pin_warning ? ' <span class="pin-warn" title="' + esc(d.pin_warning) + '">&#x26a0;</span>' : '') +
         '</span>' +
         (d.para_num != null ? '<span class="ploc">&#xb6;' + d.para_num + '</span>' : '') +
-        '<span class="typ">' + esc(d.is_repeat ? 'repeat' : d.cite_type) + '</span>';
+        '<span class="typ">' + esc(d.pin_list ? d.pin_list.n + ' of ' + d.pin_list.of
+          : d.is_repeat ? 'repeat' : d.cite_type) + '</span>';
       if (d.antecedent_name) item.title = 'Case name in draft: ' + d.antecedent_name;
       item.addEventListener('click', () => navigate(i));
       listEl.appendChild(item);
@@ -2927,16 +2936,10 @@ _JS = """\
   // text nodes — entity- and inline-markup-proof, unlike an HTML splice
   // (case names render inside <em> tags, so cite text spans inline markup).
   // occurrence selects the nth match; falls back to the first if absent.
-  function highlightQuoteInPara(paraEl, quoteText, occurrence) {
-    if (!quoteText) return;
-    const walker = document.createTreeWalker(paraEl, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    let joined = '';
-    while (walker.nextNode()) {
-      nodes.push({ node: walker.currentNode, start: joined.length });
-      joined += walker.currentNode.nodeValue;
-    }
-    const hay = foldQ(joined), needle = foldQ(quoteText);
+  // Returns where the text starts in the paragraph, or -1.
+  function highlightQuoteInPara(paraEl, quoteText, occurrence, cls) {
+    if (!quoteText) return -1;
+    const hay = foldQ(textNodesOf(paraEl).joined), needle = foldQ(quoteText);
     let at = -1, from = 0;
     for (let n = 0; n <= (occurrence || 0); n++) {
       at = hay.indexOf(needle, from);
@@ -2944,8 +2947,23 @@ _JS = """\
       from = at + needle.length;
     }
     if (at === -1) at = hay.indexOf(needle);
-    if (at < 0) return;
-    const end = at + quoteText.length;
+    if (at >= 0) wrapRange(paraEl, at, at + quoteText.length, cls || 'cite-hl');
+    return at;
+  }
+
+  function textNodesOf(paraEl) {
+    const walker = document.createTreeWalker(paraEl, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let joined = '';
+    while (walker.nextNode()) {
+      nodes.push({ node: walker.currentNode, start: joined.length });
+      joined += walker.currentNode.nodeValue;
+    }
+    return { nodes: nodes, joined: joined };
+  }
+
+  function wrapRange(paraEl, at, end, cls) {
+    const nodes = textNodesOf(paraEl).nodes;
     for (let i = nodes.length - 1; i >= 0; i--) {
       const ns = nodes[i].start;
       const len = nodes[i].node.nodeValue.length;
@@ -2954,7 +2972,7 @@ _JS = """\
       range.setStart(nodes[i].node, Math.max(at - ns, 0));
       range.setEnd(nodes[i].node, Math.min(end - ns, len));
       const span = document.createElement('span');
-      span.className = 'cite-hl';
+      span.className = cls;
       try { range.surroundContents(span); } catch (err) {}
     }
   }
@@ -2983,7 +3001,10 @@ _JS = """\
     // Draft pane header
     document.querySelector('.pane-hdr .ptitle').textContent =
       'Draft' + (d.para_num != null ? ' \\u2014 \\u00b6 ' + d.para_num : '');
-    document.querySelector('.pane-hdr .ctitle').textContent = d.cite_text;
+    document.querySelector('.pane-hdr .ctitle').textContent = d.pin_list
+      ? d.pin_list.text + ' — ' + d.pin_list.label +
+        ' (' + d.pin_list.n + ' of ' + d.pin_list.of + ')'
+      : d.cite_text;
 
     // Restore previous paragraph, highlight new one
     document.querySelectorAll('.opinion-para.active-para').forEach(el => {
@@ -3007,7 +3028,12 @@ _JS = """\
           // innerHTML splice cannot match. d.occurrence counts earlier
           // appearances of the same string in this paragraph (repeated short
           // cites, multiple Id.s).
-          highlightQuoteInPara(paraEl, d.cite_text, d.occurrence || 0);
+          // One pinpoint of a list ("Id. ¶¶ 7, 12"): mark the list, then the
+          // pinpoint the source pane is showing.
+          const pl = d.pin_list;
+          const at = pl ? highlightQuoteInPara(paraEl, pl.text, pl.occurrence, 'cite-ctx') : -1;
+          if (at >= 0) wrapRange(paraEl, at + pl.start, at + pl.start + pl.length, 'cite-hl');
+          else highlightQuoteInPara(paraEl, d.cite_text, d.occurrence || 0);
           paraEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       }
@@ -4266,6 +4292,48 @@ def _draft_quote_terms(pp_text: str, start: int, end: int) -> str:
     return "||".join(out)
 
 
+def _expand_pin_lists(citations: list[dict], pp_text: str) -> list[dict]:
+    """One review entry per pinpoint: "Id. ¶¶ 7, 12" becomes two.
+
+    jetcite reports a citation once and its pinpoint list in ``pins``. The
+    page needs an entry for each: each pinpoint supports its own part of the
+    sentence, opens at its own place, and earns its own mark. A single entry
+    would let ¶ 7 be marked verified and ¶ 12 pass unseen.
+
+    The first entry keeps the citation's own text and position, so marks from
+    a review made before lists were split restore onto the pinpoint they were
+    made for. The others are named by the whole list plus their own pinpoint,
+    which no other citation in the paragraph can share. Each carries
+    ``pin_list``, what the page needs to show where it is in the list.
+    """
+    out: list[dict] = []
+    for c in citations:
+        pins, pos = c.get("pins") or [], c.get("position")
+        end = pins[-1]["position"] + pins[-1]["length"] if pins else 0
+        if (len(pins) < 2 or not isinstance(pos, int)
+                or not pp_text.startswith(c["cite_text"], pos)
+                or pins[0]["position"] < pos or end > len(pp_text)):
+            out.append(c)
+            continue
+        whole = pp_text[pos:end]
+        for n, p in enumerate(pins, 1):
+            para = p["kind"] == "paragraph"
+            label = ("¶ " if para else "at ") + p["value"]
+            e = dict(c)
+            if n > 1:
+                e.update(cite_text=f"{whole} [{label}]", position=p["position"],
+                         pinpoint=label,
+                         pin_paragraph=p["value"] if para else None,
+                         pin_page=None if para else p["value"])
+            e["cite_position"] = pos
+            e["pin_list"] = {
+                "text": whole, "n": n, "of": len(pins), "label": label,
+                "start": p["position"] - pos, "length": p["length"],
+            }
+            out.append(e)
+    return out
+
+
 def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                 file_key: str, opinion_text: str,
                 viewers: dict[str, str] | None = None,
@@ -4315,6 +4383,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
     cite_ends = sorted(c["position"] + len(c["cite_text"]) for c in citations
                        if isinstance(c.get("position"), int))
     gov_docs = gov_docs or {}
+    citations = _expand_pin_lists(citations, pp_text)
 
     def _viewer_href(viewer: str, page: int | None, pos) -> str:
         """An embedded PDF.js viewer opened at page with the draft's
@@ -4346,6 +4415,13 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
         if isinstance(c.get("position"), int):
             para_num, occurrence = _locate_occurrence(
                 pp_paragraphs, pp_text, c["position"], c["cite_text"])
+        pin_list = c.get("pin_list")
+        if pin_list:
+            # Which appearance of the whole list in the paragraph this is.
+            pin_list = {**pin_list, "occurrence": _locate_occurrence(
+                pp_paragraphs, pp_text, c["cite_position"], pin_list["text"])[1]}
+            if pin_list["n"] > 1:
+                occurrence = pin_list["occurrence"]
         if para_num is None:
             para = _find_paragraph(paragraphs, c["cite_text"])
             para_num = para["num"] if para else None
@@ -4450,8 +4526,9 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
                         "case's first page.")
                 pdf_url = ex.source_url_at(pg if ep else None)
                 if ex_info.get("viewer"):
-                    viewer = _viewer_href(ex_info["viewer"], ep,
-                                          c.get("position"))
+                    viewer = _viewer_href(
+                        ex_info["viewer"], ep,
+                        c.get("cite_position", c.get("position")))
             elif page_anchor and "tile.loc.gov" in pdf_url:
                 # No extract (download failed, --local-only): LOC scans start
                 # at the case's first page, so page_anchor - first + 1.
@@ -4505,6 +4582,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             "parallel_detail": c.get("parallel_detail"),
             "search_hint": c.get("search_hint", ""),
             "pinpoint": pinpoint,
+            "pin_list": pin_list,
             "pin_anchor": pin_anchor,
             "page_anchor": page_anchor,
             "viewer_path": viewer_path,
@@ -5238,7 +5316,9 @@ def main():
     auth_note = (f", {len(authorities)} supplied authorit"
                  f"{'y' if len(authorities) == 1 else 'ies'}"
                  if authorities else "")
-    print(f"Wrote {out} ({len(citations)} citations{auth_note}"
+    n_more = sum(len(c["pins"]) - 1 for c in citations if c.get("pins"))
+    pin_note = f" + {n_more} further pinpoint(s) in lists" if n_more else ""
+    print(f"Wrote {out} ({len(citations)} citations{pin_note}{auth_note}"
           f"{fact_note}{extra})")
     pdf_dir = out.parent / (out.stem + "_pdfs")
     sidecar_files = (sorted(pdf_dir.glob("*.html")) if pdf_dir.is_dir()

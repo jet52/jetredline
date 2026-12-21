@@ -29,6 +29,19 @@ class Source:
     via_parallel: str | None = None
 
 
+@dataclass(frozen=True)
+class Pin:
+    """One member of a pinpoint list ("¶¶ 7, 12"). See pin_lists.py."""
+    value: str      # "12" or "12-15", as printed
+    kind: str       # "paragraph" or "page"
+    position: int   # offset of value, in the text Citation.position indexes
+    length: int     # characters value occupies there
+
+    def to_dict(self) -> dict:
+        return {"value": self.value, "kind": self.kind,
+                "position": self.position, "length": self.length}
+
+
 @dataclass
 class Citation:
     raw_text: str
@@ -52,6 +65,9 @@ class Citation:
     is_pin_cite: bool = False  # short-form back-reference ("512 F.3d at 363", "Id. ¶ 14")
     is_repeat: bool = False  # full-form cite (any type) whose normalized form appeared earlier in the document
     parent_normalized: str | None = None  # normalized form of the resolved parent full cite; None = unresolved
+    # Every pinpoint, when the citation lists more than one ("¶¶ 7, 12"; "477,
+    # 480"); empty otherwise. pinpoint, pin_page, and pin_paragraph keep the first.
+    pins: list[Pin] = field(default_factory=list)
     pin_page: str | None = None  # page pinpoint of a pin cite ("363" or "363-65")
     pin_paragraph: str | None = None  # paragraph pinpoint of a pin cite ("12" or "12-15")
     # ND style defect: this reporter cite is the parallel half of a ND
@@ -78,6 +94,8 @@ class Citation:
         }
         if self.pinpoint:
             d["pinpoint"] = self.pinpoint
+        if self.pins:
+            d["pins"] = [p.to_dict() for p in self.pins]
         if self.parallel_cites:
             d["parallel_cites"] = self.parallel_cites
         if self.suspected_parallel_cites:
