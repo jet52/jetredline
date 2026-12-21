@@ -104,6 +104,11 @@ def _separator_verdict(text: str, cite_a: Citation, cite_b: Citation) -> str | N
     # Must be a short separator — a comma or semicolon, or a pinpoint between
     # two of them
     if not stripped:
+        # Nothing but a space after a pinpoint list is the printed page's
+        # missing comma ("¶¶ 11, 25 999 N.W.2d 9001"): the list's own comma
+        # already shows where the pinpoints began.
+        if cite_a.pins and between and "\n\n" not in between:
+            return "parallel"
         return None
 
     # The separator should be short (under ~40 chars) and start with , or ;

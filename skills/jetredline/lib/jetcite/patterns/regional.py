@@ -124,8 +124,8 @@ _STATE_REPORTERS = re.compile(
 
 
 def _spaced(reporter: str) -> str:
-    """Bluebook spacing, whatever the print: "Mich.App." -> "Mich. App."."""
-    return re.sub(r"\.\s*(App|Super|Ct)\.", r". \1.", reporter)
+    """Bluebook spacing, whatever the print: "Mass.App.Ct." -> "Mass. App. Ct."."""
+    return re.sub(r"\.\s*(?=(?:App|Super|Ct)\.)", ". ", reporter)
 
 
 # Short forms of the state reporters above: "999 Ill. App. 3d at 508", "999
@@ -144,7 +144,7 @@ STATE_REPORTER_PIN = (
 def normalize_state_reporter(reporter: str) -> str:
     """The form the full-cite patterns give the same reporter."""
     r = re.sub(r"\s+", " ", reporter).replace("Wn.", "Wash.")
-    r = re.sub(r"\.\s*(App|Super|Ct|St|Rptr)\.", r". \1.", r)
+    r = re.sub(r"\.\s*(?=(?:App|Super|Ct|St|Rptr)\.)", ". ", r)
     return re.sub(r"\.\s*(\d(?:d|th))$", r". \1", r)
 
 

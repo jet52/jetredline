@@ -29,6 +29,9 @@ class DatabaseCitationMatcher(BaseMatcher):
         for pattern in (_WL, _LEXIS):
             for m in pattern.finditer(text):
                 year, database, number = m.groups()
+                # One spelling for one database: "Minn.App. LEXIS" is
+                # "Minn. App. LEXIS". Initials stay closed up ("U.S. Dist.").
+                database = re.sub(r"\.(?=[A-Z][a-z]|LEXIS)", ". ", database)
                 database = re.sub(r"\s+", " ", database)
                 results.append(Citation(
                     raw_text=m.group(0),
