@@ -63,6 +63,11 @@ def courtlistener_neutral_url(jurisdiction: str, year: str, number: str) -> str:
     return f"{_CL_BASE}/c/{jurisdiction}/{year}/{number}/"
 
 
+def _is_page_break(tag) -> bool:
+    return (tag.name == "page-number"
+            or (tag.name == "span" and "star-pagination" in (tag.get("class") or [])))
+
+
 def _clean_html_to_markdown(html: str) -> str:
     """Convert opinion HTML to clean markdown, preserving all text content.
 
@@ -85,11 +90,13 @@ def _clean_html_to_markdown(html: str) -> str:
     for tag in soup.find_all(["script", "style", "nav"]):
         tag.decompose()
 
-    # Convert page-number tags to bracketed references so the asterisk
-    # doesn't open spurious markdown italics (e.g. *380 -> [*380])
-    for pn in soup.find_all("page-number"):
-        label = pn.get("label", pn.get_text(strip=True))
-        pn.replace_with(f" [{label}] ")
+    # Reporter page breaks -> [*380], the star-page form the ND corpus uses and
+    # consumers anchor page pins on. CourtListener marks them two ways,
+    # <page-number label="380"> and <span class="star-pagination">*380</span>.
+    # The brackets keep the asterisk from opening markdown italics.
+    for pn in soup.find_all(_is_page_break):
+        label = (pn.get("label") or pn.get_text(strip=True)).strip().lstrip("*")
+        pn.replace_with(f" [*{label}] " if label.isdigit() else f" {label} ")
 
     return _walk_to_markdown(soup)
 
@@ -211,6 +218,7 @@ def fetch_courtlistener(
                 normalized=normalized,
                 token=token,
                 timeout=timeout,
+                expected_name=getattr(citation, "antecedent_name", None),
             )
             if result[0]:
                 return result
@@ -251,8 +259,13 @@ def _fetch_via_citation_lookup(
     normalized: str,
     token: str,
     timeout: float = 10.0,
+    expected_name: str | None = None,
 ) -> tuple[str | None, dict, str | None]:
     """Use the Citation Lookup REST API to find and fetch an opinion.
+
+    Several opinions can share a citation: short dispositions printed on one
+    page, or two records of one case. ``expected_name``, the case name the
+    document gives, decides between them.
 
     POST /api/rest/v4/citation-lookup/ with volume/reporter/page
     → cluster metadata → GET /api/rest/v4/opinions/<id>/ for text.
@@ -288,34 +301,26 @@ def _fetch_via_citation_lookup(
     if not hit:
         return None, {}, None
 
-    # Pick the most recently modified cluster — a corrected opinion will
-    # have a later date_modified than the original.
-    clusters = hit["clusters"]
-    cluster = max(clusters, key=lambda c: c.get("date_modified", "")) if len(clusters) > 1 else clusters[0]
+    # Step 2: Choose the cluster and get its opinion text
+    clusters = _rank_clusters(hit["clusters"], expected_name)
+    cluster = clusters[0]
+    body, raw_html = _cluster_text(cluster, headers, timeout)
+    if not body:
+        return None, {}, None
+    if not _PAGE_BREAK.search(body):
+        # Another record of the same case may carry the reporter's page breaks.
+        for other in clusters[1:4]:
+            if other.get("date_filed") != cluster.get("date_filed"):
+                continue
+            other_body, other_raw = _cluster_text(other, headers, timeout)
+            if (other_body and _PAGE_BREAK.search(other_body)
+                    and _same_text(body, other_body)):
+                body, raw_html = other_body, other_raw
+                break
+
     case_name = cluster.get("case_name", "Unknown")
     date_filed = cluster.get("date_filed", "")
     court = cluster.get("court", "")
-
-    # Step 2: Get opinion text from sub_opinions
-    sub_opinions = cluster.get("sub_opinions", [])
-    if not sub_opinions:
-        # Try the cluster's absolute_url to find opinions
-        cluster_url = cluster.get("resource_uri") or cluster.get("absolute_url", "")
-        if cluster_url:
-            sub_opinions = _get_sub_opinions(cluster_url, headers, timeout)
-
-    body = None
-    raw_html = None
-    for op in sub_opinions:
-        op_url = op if isinstance(op, str) else op.get("resource_uri", "")
-        if not op_url:
-            continue
-        body, raw_html = _fetch_opinion_text(op_url, headers, timeout)
-        if body:
-            break
-
-    if not body:
-        return None, {}, None
 
     metadata = {
         "case_name": case_name,
@@ -332,6 +337,75 @@ def _fetch_via_citation_lookup(
         body=body,
     )
     return md, metadata, raw_html
+
+
+_PAGE_BREAK = re.compile(r"\[\*\d+\]")
+_CAPTION_LEAD = re.compile(
+    r"^(?:in\s+(?:re|the\s+(?:interest|matter)\s+of)|(?:interest|matter)\s+of|"
+    r"dependency\s+of|interest\s+of)\s+", re.IGNORECASE)
+
+
+def _name_match(a: str, b: str) -> float:
+    """How alike two captions are, 0 to 1, whatever their form.
+
+    "In the Interest of St. Doe", "In re St.Doe", and "In Re Stdoe" are one caption:
+    lead-ins, spacing, and punctuation are dropped before comparing. Of an
+    adversary caption either party may be the one that matches, since a short
+    form names only one.
+    """
+    from difflib import SequenceMatcher
+
+    def parts(s: str) -> list[str]:
+        prev = None
+        while prev != s:
+            prev, s = s, _CAPTION_LEAD.sub("", s.strip())
+        whole = re.sub(r"[^a-z0-9]", "", s.lower())
+        sides = [re.sub(r"[^a-z0-9]", "", p.lower())
+                 for p in re.split(r"\s+v\.?\s+", s)]
+        return [p for p in dict.fromkeys([whole, *sides]) if p]
+
+    return max((SequenceMatcher(None, x, y).ratio()
+                for x in parts(a) for y in parts(b)), default=0.0)
+
+
+def _rank_clusters(clusters: list[dict], expected_name: str | None) -> list[dict]:
+    """Best candidate first: the case the document names, then the most
+    recently modified (a corrected opinion is later than its original)."""
+    ranked = sorted(clusters, key=lambda c: c.get("date_modified") or "", reverse=True)
+    if expected_name and len(ranked) > 1:
+        # Stable, and coarse on purpose: captions that match about equally
+        # well keep the date order.
+        ranked.sort(key=lambda c: round(
+            _name_match(expected_name, c.get("case_name") or ""), 1), reverse=True)
+    return ranked
+
+
+def _same_text(a: str, b: str) -> bool:
+    """Whether two texts are copies of one opinion (shared five-word runs)."""
+    def runs(s: str) -> set[tuple[str, ...]]:
+        w = re.findall(r"[a-z]+", s.lower())
+        return {tuple(w[i:i + 5]) for i in range(len(w) - 4)}
+    x, y = runs(a), runs(b)
+    return bool(x and y) and len(x & y) >= 0.6 * min(len(x), len(y))
+
+
+def _cluster_text(cluster: dict, headers: dict,
+                  timeout: float) -> tuple[str | None, str | None]:
+    """The first sub-opinion of a cluster that has text."""
+    sub_opinions = cluster.get("sub_opinions", [])
+    if not sub_opinions:
+        # Try the cluster's absolute_url to find opinions
+        cluster_url = cluster.get("resource_uri") or cluster.get("absolute_url", "")
+        if cluster_url:
+            sub_opinions = _get_sub_opinions(cluster_url, headers, timeout)
+    for op in sub_opinions:
+        op_url = op if isinstance(op, str) else op.get("resource_uri", "")
+        if not op_url:
+            continue
+        body, raw_html = _fetch_opinion_text(op_url, headers, timeout)
+        if body:
+            return body, raw_html
+    return None, None
 
 
 def _get_sub_opinions(cluster_url: str, headers: dict, timeout: float) -> list:

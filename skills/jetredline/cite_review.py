@@ -2345,6 +2345,10 @@ main { display:flex; flex:1; overflow:hidden; }
 /* A citation with several pinpoints: the whole list is marked lightly, and
    .cite-hl falls on the one pinpoint the source pane is showing. */
 .cite-ctx { border-bottom:2px dashed var(--cite-hl-border); padding:2px 0; }
+.src-hl {
+  background:#ffe08a; color:#1a1a1a; border-bottom:2px solid #8a6100;
+  border-radius:2px;
+}
 .cite-ctx .cite-hl { font-weight:700; padding:2px 3px; }
 @keyframes cite-flash {
   0% { background:#e8b93100; }
@@ -3107,16 +3111,92 @@ _JS = """\
         try { target = wrap.querySelector('#sec-' + CSS.escape(d.search_hint)); }
         catch (e) { target = null; }
       }
-      if (target) {
-        target.classList.add('pinpoint-active');
-        setTimeout(function() { target.scrollIntoView({block:'center'}); }, 80);
-      }
+      var quoteEl = markQuotes(wrap, d.quotes, target);
+      if (target) target.classList.add('pinpoint-active');
+      var show = quoteEl || target;
+      if (show) setTimeout(function() { show.scrollIntoView({block:'center'}); }, 80);
       if (d.pin_missing) {
         var note = document.createElement('div');
         note.className = 'pin-missing';
         note.textContent = '\u26a0 ' + d.pin_missing;
         wrap.insertBefore(note, wrap.firstChild);
       }
+    }
+
+    // Mark the draft's quotations in embedded text. Page and paragraph
+    // markers are skipped, so a quotation that runs across a page break is
+    // still found; case, quote style, dashes, and spacing are folded. A run
+    // not printed as quoted is tried by its opening words. Each run is marked
+    // once: at or after the pinpoint if it is there, else where it first
+    // appears. Returns the first mark at or after the pinpoint, or null.
+    function markQuotes(root, quotes, pinEl) {
+      if (!quotes || !quotes.length) return null;
+      function fold(ch) {
+        ch = foldQ(ch).toLowerCase();
+        return '‐‑‒–—―−'.indexOf(ch) > -1 ? '-' : ch;
+      }
+      // Folded text as an array of characters, each with where it came from.
+      function push(chars, map, ch, where) {
+        if (/\\s/.test(ch)) {
+          if (!chars.length || chars[chars.length - 1] === ' ') return;
+          ch = ' ';
+        } else if (/[,.;:)]/.test(ch) && chars[chars.length - 1] === ' ') {
+          chars.pop(); map.pop();   // "2000 , 707" -> "2000, 707"
+        }
+        chars.push(ch); map.push(where);
+      }
+      var chars = [], map = [], pinAt = 0, lastBlock = null, nd;
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while ((nd = walker.nextNode())) {
+        if (pinEl && pinEl.contains(nd)) pinAt = chars.length;
+        var el = nd.parentElement;
+        if (el.closest('.star-anchor, .para-anchor')) continue;
+        var block = el.closest('p, blockquote, h1, h2, h3, h4, div');
+        if (block !== lastBlock) { push(chars, map, ' ', null); lastBlock = block; }
+        for (var i = 0; i < nd.nodeValue.length; i++) {
+          push(chars, map, fold(nd.nodeValue[i]), { node: nd, at: i });
+        }
+      }
+      var hay = chars.join('');
+      function find(text) {
+        var c = [], m = [];
+        for (var i = 0; i < text.length; i++) push(c, m, fold(text[i]), null);
+        var needle = c.join('').trim();
+        if (!needle) return null;
+        var at = hay.indexOf(needle, Math.max(0, pinAt - 1));
+        if (at < 0) at = hay.indexOf(needle);
+        return at < 0 ? null : [at, at + needle.length];
+      }
+      var spans = [];
+      quotes.forEach(function(q) {
+        var words = q.trim().split(/\\s+/);
+        var hit = find(q) ||
+          (words.length > 8 ? find(words.slice(0, 6).join(' ')) : null);
+        if (hit && !spans.some(function(s) { return hit[0] < s[1] && s[0] < hit[1]; }))
+          spans.push(hit);
+      });
+      // Last first, so wrapping never moves an offset still to be used.
+      spans.sort(function(a, b) { return b[0] - a[0]; });
+      var first = null;
+      spans.forEach(function(s) {
+        var runs = [];
+        for (var i = s[0]; i < s[1]; i++) {
+          var w = map[i], r = runs[runs.length - 1];
+          if (!w) continue;
+          if (r && r.node === w.node) r.end = w.at + 1;
+          else runs.push({ node: w.node, start: w.at, end: w.at + 1 });
+        }
+        for (var k = runs.length - 1; k >= 0; k--) {
+          var range = document.createRange();
+          range.setStart(runs[k].node, runs[k].start);
+          range.setEnd(runs[k].node, runs[k].end);
+          var mark = document.createElement('span');
+          mark.className = 'src-hl';
+          range.surroundContents(mark);
+          if (k === 0 && s[0] >= pinAt - 1) first = mark;
+        }
+      });
+      return first;
     }
 
     // The publisher's own text: ndcourts.gov PDF (through the PDF.js viewer
@@ -3186,6 +3266,7 @@ _JS = """\
         'verification' + (d.pinpoint ? ' (' + esc(d.pinpoint) + ')' : '') +
         ' — full text not embedded</div>' +
         '<blockquote>' + esc(d.passage) + '</blockquote></div>';
+      markQuotes(srcBody.querySelector('blockquote'), d.quotes, null);
     }
 
     function renderNoSource() {
@@ -3458,7 +3539,13 @@ _JS = """\
       badge: d.official_pdf.badge, badgeCls: d.official_pdf.badge_cls,
       badgeTitle: d.official_pdf.title,
       url: d.official_pdf.url, render: renderOfficialPdf});
-    if (d.url) modes.push({
+    // Many sites (courtlistener.com, state court sites) refuse to be framed.
+    // A pane that can only say so must not stand in front of the text itself:
+    // the text leads, and its header carries the link to the site.
+    var framable = !!(d.viewer_path || d.iframe_ok);
+    var haveText = !!(sourceHtml || d.passage || d.authority_pdf);
+    var siteLink = framable ? null : d.url;
+    if (d.url && (framable || !haveText)) modes.push({
       key: 'weburl', label: d.url_label || 'Web source',
       badge: d.url_badge || 'unofficial', badgeCls: d.url_badge_cls || '',
       badgeTitle: d.url_badge_title || '',
@@ -3466,15 +3553,17 @@ _JS = """\
     if (d.authority_pdf) modes.push({
       key: 'authpdf', label: 'Local PDF', badge: 'pdf',
       badgeTitle: 'A PDF copy of this authority from the project directory.',
-      url: d.authority_pdf.external || null,
+      url: siteLink || d.authority_pdf.external || null,
       render: function() {
         srcBody.innerHTML =
           '<iframe src="' + esc(d.authority_pdf.href) + '"></iframe>';
       }});
     if (sourceHtml) modes.push({
-      key: 'local', label: 'Local reference', badge: localBadge(d).badge,
-      badgeTitle: localBadge(d).title,
-      url: null, render: renderLocal});
+      key: 'local',
+      label: siteLink && (d.source_trust || {}).origin === 'web-fetch' && d.url_label
+        ? d.url_label + ' text' : 'Local reference',
+      badge: localBadge(d).badge, badgeTitle: localBadge(d).title,
+      url: siteLink, render: renderLocal});
     else if (d.passage) modes.push({
       key: 'passage', label: 'Verification passage', badge: 'excerpt',
       badgeTitle: 'The exact text the citation check relied on.',
@@ -4263,23 +4352,29 @@ def _gov_official_pdf(info: dict, c: dict, pinpoint: str | None,
 _DRAFT_QUOTE_RE = re.compile(r"\u201c([^\u201d]+)\u201d|\"([^\"]+)\"")
 
 
-def _draft_quote_terms(pp_text: str, start: int, end: int) -> str:
-    """Highlight candidates for the quotations a citation supports.
+def _draft_quote_runs(pp_text: str, start: int, end: int) -> list[str]:
+    """The quotations a citation supports, as runs its source should hold.
 
     The quotations are those in the draft between the previous citation (or
     the paragraph start) and this one. Each is split at brackets and
-    ellipses into runs the source prints verbatim, longest first, with the
+    ellipses into runs the source prints verbatim, longest first.
+    """
+    terms: list[str] = []
+    for m in _DRAFT_QUOTE_RE.finditer(pp_text[start:end]):
+        q = m.group(1) or m.group(2) or ""
+        # The closing period or comma inside the marks is usually the draft's.
+        terms.extend(s.rstrip(".,;: ") for s in _usr.quote_segments(q, min_words=2))
+    return sorted(terms, key=len, reverse=True)
+
+
+def _draft_quote_terms(pp_text: str, start: int, end: int) -> str:
+    """Highlight candidates for the PDF viewer: the quotation runs, with the
     opening words of the longest as a last resort for a quotation that
     crosses a page break. Returned ||-joined, the viewer's candidate form.
     """
-    window = pp_text[start:end]
-    terms: list[str] = []
-    for m in _DRAFT_QUOTE_RE.finditer(window):
-        q = m.group(1) or m.group(2) or ""
-        terms.extend(_usr.quote_segments(q, min_words=2))
+    terms = _draft_quote_runs(pp_text, start, end)
     if not terms:
         return ""
-    terms.sort(key=len, reverse=True)
     words = terms[0].split()
     if len(words) > 8:
         terms.append(" ".join(words[:6]))
@@ -4385,16 +4480,19 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
     gov_docs = gov_docs or {}
     citations = _expand_pin_lists(citations, pp_text)
 
+    def _quote_window(pos: int) -> tuple[int, int]:
+        """The stretch of draft the citation at pos supports."""
+        para = next((pp for pp in pp_paragraphs
+                     if pp["start"] <= pos < pp["end"]), None)
+        prev = max((e for e in cite_ends if e <= pos), default=0)
+        return max(prev, para["start"] if para else 0), pos
+
     def _viewer_href(viewer: str, page: int | None, pos) -> str:
         """An embedded PDF.js viewer opened at page with the draft's
         quotation highlighted there -- or, with no page, searched for."""
         terms = ""
         if isinstance(pos, int):
-            para = next((pp for pp in pp_paragraphs
-                         if pp["start"] <= pos < pp["end"]), None)
-            prev = max((e for e in cite_ends if e <= pos), default=0)
-            terms = _draft_quote_terms(
-                pp_text, max(prev, para["start"] if para else 0), pos)
+            terms = _draft_quote_terms(pp_text, *_quote_window(pos))
         parts = []
         if page or not terms:
             parts.append(f"page={page or 1}")
@@ -4475,6 +4573,11 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
         if not has_source:
             passage = _find_passage(passages, parent_norm or norm,
                                     pin_anchor, c.get("pin_page"))
+        # The draft's quotations, to mark in the embedded text.
+        quotes: list[str] = []
+        cite_pos = c.get("cite_position", c.get("position"))
+        if (has_source or passage) and isinstance(cite_pos, int):
+            quotes = _draft_quote_runs(pp_text, *_quote_window(cite_pos))
         # Authority grouping key: the first-occurrence cite this entry
         # ultimately refers to, with dropped parallels folded into their
         # kept primary form.
@@ -4590,6 +4693,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
             "source_key": lp if has_source else None,
             "source_trust": trust_map.get(lp) if has_source else None,
             "passage": passage,
+            "quotes": quotes,
             "via": via,
         })
     _assign_short_names(enriched)

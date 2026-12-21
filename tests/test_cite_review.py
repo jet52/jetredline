@@ -1424,6 +1424,48 @@ class TestPinLists:
 
 
 # ---------------------------------------------------------------------------
+# Sites that refuse to be framed
+#
+# courtlistener.com cannot be shown in the pane. The opinion's text was already
+# embedded, but behind a first pane that said only "cannot be displayed inline".
+# ---------------------------------------------------------------------------
+
+class TestUnframableSource:
+    OPINION = ("[¶1] Georgia agrees that “a hearing officer cannot grant "
+               "easements.” In the Interest of Doe, 999 Ga. 501, 503 (2006). "
+               "It is “a limit on [the board’s] power to build.” Id. at 504.\n")
+
+    def _entries(self, tmp_path, text=True):
+        from cite_check import scan_opinion, source_path, write_source
+        if text:
+            write_source(source_path("999 Ga. 501", tmp_path),
+                         "Opinion. [*503] A hearing officer cannot grant easements. "
+                         "[*504] A limit.",
+                         {"citation": "999 Ga. 501", "origin": "web-fetch"})
+        return _data(_build_html(
+            "t", scan_opinion(self.OPINION, sources_dir=str(tmp_path)),
+            _split_paragraphs(self.OPINION), "k", self.OPINION))
+
+    def test_entry_carries_text_pin_and_quotation(self, tmp_path):
+        full, short = self._entries(tmp_path)
+        assert full["iframe_ok"] is False and full["source_key"]
+        assert full["url_label"] == "CourtListener"
+        assert (full["page_anchor"], short["page_anchor"]) == ("503", "504")
+        assert full["quotes"] == ["a hearing officer cannot grant easements"]
+        # Split at the bracket; each citation gets only its own quotations.
+        assert short["quotes"] == ["power to build", "a limit on"]
+
+    def test_no_embedded_text_no_quotations(self, tmp_path):
+        assert [d["quotes"] for d in self._entries(tmp_path, text=False)] == [[], []]
+
+    def test_site_pane_only_when_it_can_show_something(self, tmp_path):
+        from cite_check import scan_opinion
+        page = _build_html("t", scan_opinion(self.OPINION),
+                           _split_paragraphs(self.OPINION), "k", self.OPINION)
+        assert "if (d.url && (framable || !haveText)) modes.push" in page
+
+
+# ---------------------------------------------------------------------------
 # U.S. Reports official-print extracts
 #
 # The bound volumes (vols 579-587) are one 700-1,200 page PDF each; linking
@@ -1689,7 +1731,7 @@ class TestDraftQuoteTerms:
                 "client.” Id. at 2.")
         start = text.index("1 U.S. 1") + len("1 U.S. 1")
         terms = _draft_quote_terms(text, start, text.index("Id. at 2"))
-        assert terms.split("||") == ["reserved for the client.",
+        assert terms.split("||") == ["reserved for the client",
                                      "lawyer’s province"]
 
     def test_long_quote_gets_opening_words_fallback(self):

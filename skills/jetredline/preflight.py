@@ -218,7 +218,8 @@ def courtlistener_token_warning(environ=None) -> str | None:
     Not a network probe. CourtListener's search API answers only
     authenticated requests, and cite_review.py's parallel-citation check
     asks it about federal and out-of-state reporters; without a token those
-    groups come back "unverified" (never "wrong"). The CourtListener MCP
+    groups come back "unverified" (never "wrong"), and the text of those
+    opinions cannot be fetched for the page. The CourtListener MCP
     connector that Pass 3B uses is a separate channel and is unaffected.
     """
     import os
@@ -228,7 +229,7 @@ def courtlistener_token_warning(environ=None) -> str | None:
     return ("PREFLIGHT warn www.courtlistener.com no-token -- parallel "
             "citations to federal and out-of-state reporters cannot be "
             "checked and will show as unverified on the citation review "
-            "page. Set COURTLISTENER_TOKEN (a free API token from "
+            "page, and those opinions' text cannot be embedded in it. Set COURTLISTENER_TOKEN (a free API token from "
             "courtlistener.com) in the environment.")
 
 
