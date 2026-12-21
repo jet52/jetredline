@@ -11,6 +11,7 @@ Cite type taxonomy:
     regional_reporter — regional reporters (N.W.2d, P.3d, S.W.3d, etc.)
     us_supreme_court — U.S. Reports (505 U.S. 377)
     federal_reporter — federal reporters (F.3d, F. Supp. 3d, S. Ct., etc.)
+    unreported_case  — cited only to a database (2022 WL 9999999); no URL
 
   Authorities:
     statute          — statutes (N.D.C.C., U.S.C.)
@@ -36,6 +37,7 @@ FEDERAL_REPORTERS = frozenset({
 # All case cite types (eligible for auto-caching)
 CASE_TYPES = frozenset({
     "neutral_cite", "regional_reporter", "federal_reporter", "us_supreme_court",
+    "unreported_case",
 })
 
 # All authority cite types
@@ -67,6 +69,8 @@ def legacy_cite_type(c: Citation) -> str:
             return "us_supreme_court"
         if reporter in FEDERAL_REPORTERS:
             return "federal_reporter"
+        if reporter == "WL" or reporter.endswith("LEXIS"):
+            return "unreported_case"
         return "regional_reporter"
 
     if c.cite_type == CitationType.STATUTE:
@@ -136,7 +140,7 @@ def search_hint(c: Citation, cite_type: str | None = None) -> str:
     if cite_type == "us_supreme_court":
         return f"{comp.get('volume', '')} US {comp.get('page', '')}"
 
-    if cite_type in ("federal_reporter", "regional_reporter"):
+    if cite_type in ("federal_reporter", "regional_reporter", "unreported_case"):
         return f"{comp.get('volume', '')} {comp.get('reporter', '')} {comp.get('page', '')}"
 
     if cite_type == "court_rule":

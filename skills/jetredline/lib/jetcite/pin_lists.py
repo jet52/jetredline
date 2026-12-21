@@ -25,7 +25,15 @@ import re
 
 from jetcite.models import Citation, CitationType, Pin
 
-__all__ = ["TRAILING_FULL_CITE_PIN", "attach_pin_lists", "pin_list_end"]
+__all__ = ["TRAILING_FULL_CITE_PIN", "TRAILING_PARA_PIN", "TRAILING_STAR_PIN",
+           "attach_pin_lists", "pin_list_end"]
+
+# The ¶ pin after a public-domain cite whose own pattern does not read one:
+# "2021 IL App (1st) 999001, ¶ 6"; "2010 UT 999, ¶¶ 7, 12".
+TRAILING_PARA_PIN = re.compile(
+    r"^(?:\s*,\s*|\s+at\s+|\s+)(¶¶?)\s*(\d+(?:\s*[-–]\s*\d+)?)(?!\d)")
+# The star page after a database cite: "2022 WL 9999999, at *6".
+TRAILING_STAR_PIN = re.compile(r"^\s*,?\s*at\s+(\*\d+(?:\s*[-–]\s*\*?\d+)?)")
 
 # A full cite's own trailing page pin: "259 N.W.2d 621, 627 (N.D. 1977)",
 # with an optional footnote ("501 N.W.2d 739, 744 n.3" / "nn.3-4"). The
@@ -65,6 +73,10 @@ def _start_of(c: Citation, text: str) -> int | None:
     return i if i >= 0 else None
 
 
+def _is_neutral(c: Citation) -> bool:
+    return "number" in c.components and "reporter" not in c.components
+
+
 def _read_list(c: Citation, text: str) -> list[Pin]:
     start = _start_of(c, text)
     if start is None:
@@ -77,6 +89,11 @@ def _read_list(c: Citation, text: str) -> list[Pin]:
     elif m := _PAGE_TAIL.search(c.raw_text):
         kind = "page"
         first = Pin(m.group(1), kind, start + m.start(1), len(m.group(1)))
+    elif not c.is_pin_cite and _is_neutral(c) and (
+            m := TRAILING_PARA_PIN.match(text[end:end + 60])):
+        kind, plural = "paragraph", m.group(1) == "¶¶"
+        first = Pin(m.group(2), kind, end + m.start(2), len(m.group(2)))
+        end += m.end()
     elif not c.is_pin_cite and (m := TRAILING_FULL_CITE_PIN.match(text[end:end + 60])):
         kind = "page"
         num = re.match(_NUM, m.group(1)).group(0)

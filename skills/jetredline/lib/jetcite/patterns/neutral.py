@@ -40,7 +40,8 @@ _OHIO_NEUTRAL = re.compile(r'(\d{4})-Ohio-(\d+)')
 _NM_NEUTRAL = re.compile(r'(\d{4})-(NM(?:SC|CA))-(\d+)')
 
 # Illinois: 2011 IL 102345 or 2011 IL App (1st) 101234
-_IL_NEUTRAL = re.compile(r'(\d{4})' + _WS + r'IL(?:' + _WS + r'App(?:' + _WS + r'\([^)]+\))?)?' + _WS + r'(\d+)')
+# The court is part of the cite: 2021 IL App (1st) 999001 is not 2021 IL 999001.
+_IL_NEUTRAL = re.compile(r'(\d{4})' + _WS + r'IL(' + _WS + r'App(?:' + _WS + r'\([^)]+\))?)?' + _WS + r'(\d+(?:-[UB])?)\b')
 
 # Standard neutral citations: YYYY {abbrev} NNN
 # Arkansas, Colorado, Guam, Maine, Montana, N. Mariana Is., Oklahoma,
@@ -129,15 +130,17 @@ class NeutralCitationMatcher(BaseMatcher):
 
         # Illinois
         for m in _IL_NEUTRAL.finditer(text):
-            year, number = m.group(1), m.group(2)
+            year, number = m.group(1), m.group(3)
+            court = "IL" + (" " + " ".join(m.group(2).split()) if m.group(2) else "")
             results.append(Citation(
                 raw_text=m.group(0),
                 cite_type=CitationType.CASE,
                 jurisdiction="il",
-                normalized=f"{year} IL {number}",
-                components={"year": year, "number": number},
+                normalized=f"{year} {court} {number}",
+                components={"year": year, "number": number, "court": court},
                 sources=[Source("courtlistener",
-                                courtlistener_neutral_url("IL", year, number))],
+                                courtlistener_neutral_url(
+                                    court.replace(" ", "%20"), year, number))],
                 position=m.start(),
             ))
 

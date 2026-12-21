@@ -4,6 +4,8 @@ SKILL.md Step 11 carries the two commands and the rules that bite on every run. 
 
 ## 11a. Pull ND authority text + direct URLs from ndlaw (zero token cost)
 
+**Step 3a normally ran this already, together with `supplied_opinions.py`, which adds Westlaw and Lexis downloads to the same sources directory and supplied PDFs to the same `sources.json`. Do not run it again then: it rewrites `sources.json`.**
+
 Run the export script first — it pulls each cited ND opinion's authoritative text and the court's direct opinion URL (`https://www.ndcourts.gov/supreme-court/opinions/<id>`) from the ndlaw corpus into this run's sources directory (`<TMPDIR>/sources`), plus a metadata map for the review page. Nothing is written outside `<TMPDIR>`: the skill keeps no shared library of authority text, and it never writes to a `~/refs` tree. It auto-selects a backend: a local `opinions.db` (`NDLAW_DB` env or the default dev path), else a deployed ndlaw instance named by `NDLAW_URL` + `NDLAW_AUTH` env (or `--url`/`--auth`), else **the public server at `https://ndlaw.org/mcp`**, which needs no credentials. The public default is what makes this step work in Cowork and on any machine without a local corpus; do not go looking for a URL or auth header in MCP config. The script speaks to the server directly, so no opinion text passes through model context.
 
 ```bash

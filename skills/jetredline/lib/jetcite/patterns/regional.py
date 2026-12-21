@@ -81,8 +81,18 @@ _add(r'(\d+)\s+N\.\s?Y\.\s?S\.([23]d)\s+(\d+)', "N.Y.S.{ed}", True)
 _add(r'(\d+)\s+Ohio\s+St\.\s?([23]d)\s+(\d+)', "Ohio St. {ed}", True)
 _add(r'(\d+)\s+Ill\.\s?(2d)\s+(\d+)', "Ill. {ed}", True)
 _add(r'(\d+)\s+Ill\.\s?Dec\.\s+(\d+)', "Ill. Dec.", False)
-_add(r'(\d+)\s+Wash\.\s?(2d)\s+(\d+)', "Wash. {ed}", True)
-_add(r'(\d+)\s+Wash\.\s?App\.\s?(2d)\s+(\d+)', "Wash. App. {ed}", True)
+# Washington's own courts write "Wn.2d" and "Wn. App. 2d"; one normalized form.
+_add(r'(\d+)\s+W(?:ash|n)\.\s?(2d)\s+(\d+)', "Wash. {ed}", True)
+_add(r'(\d+)\s+W(?:ash|n)\.\s?App\.\s?(2d)\s+(\d+)', "Wash. App. {ed}", True)
+_add(r'(\d+)\s+W(?:ash|n)\.\s?App\.\s+(\d+)(?!d\b)', "Wash. App.", False)
+# Intermediate appellate reporters. A cite that leads with one ("999 Ill. App.
+# 3d 501, 508, 999 N.E.2d 9015") used to be read from its regional parallel on,
+# which lost the pinpoint: the pin belongs to the official reporter.
+_add(r'(\d+)\s+Ill\.\s?App\.\s?([23]d)\s+(\d+)', "Ill. App. {ed}", True)
+_add(r'(\d+)\s+Cal\.\s?App\.\s?(2d|3d|4th|5th)\s+(\d+)', "Cal. App. {ed}", True)
+_add(r'(\d+)\s+Ohio\s+App\.\s?([23]d)\s+(\d+)', "Ohio App. {ed}", True)
+_add(r'(\d+)\s+Kan\.\s?App\.\s?(2d)\s+(\d+)', "Kan. App. {ed}", True)
+_add(r'(\d+)\s+Wis\.\s?(2d)\s+(\d+)', "Wis. {ed}", True)
 
 # North Dakota Reports: 50 N.D. 123 (volumes 1-79, published 1890-1953).
 # Volume capped at 1–79 so e.g. "224 N.D. 898" is never a Reports cite.
@@ -106,9 +116,37 @@ _add(r'(\d+)\s+(?:NW\.?\s?2d|N\.W2d)\s+(\d+)', "N.W.2d", False)
 # Other state reporters (no edition)
 _STATE_REPORTERS = re.compile(
     r'(\d+)\s+'
-    r'(Ariz\.(?:\s+App\.)?|Conn\.|Ga\.|Haw\.|Kan\.|Mass\.|Md\.|Mich\.|N\.C\.|N\.J\.|Neb\.|Or\.|Pa\.|S\.C\.|Va\.)'
+    r'((?:Ariz|Conn|Ga|Md|Mich|N\.C|Neb|Or|Va)\.(?:\s?App\.)?'
+    r'|Mass\.(?:\s?App\.\s?Ct\.)?|N\.J\.(?:\s?Super\.)?|Pa\.(?:\s?Super\.)?'
+    r'|Haw\.|Kan\.|Minn\.|Mont\.|S\.C\.)'
     r'\s+(\d+)'
 )
+
+
+def _spaced(reporter: str) -> str:
+    """Bluebook spacing, whatever the print: "Mich.App." -> "Mich. App."."""
+    return re.sub(r"\.\s*(App|Super|Ct)\.", r". \1.", reporter)
+
+
+# Short forms of the state reporters above: "999 Ill. App. 3d at 508", "999
+# Neb. at 505". Used by pin_cites.py; the full-cite patterns cannot match one
+# (they need a page straight after the reporter).
+STATE_REPORTER_PIN = (
+    r'(?:Ill\.\s?App\.\s?[23]d|Cal\.\s?App\.\s?(?:2d|3d|4th|5th)|Cal\.\s?(?:2d|3d|4th|5th)'
+    r'|Cal\.\s?Rptr\.\s?[23]d|W(?:ash|n)\.\s?App\.(?:\s?2d)?|W(?:ash|n)\.\s?2d|Ill\.\s?2d'
+    r'|Ohio\s+(?:App\.|St\.)\s?[23]d|Kan\.\s?App\.\s?2d|Wis\.\s?2d'
+    r'|(?:Ariz|Conn|Ga|Md|Mich|N\.C|Neb|Or|Va)\.(?:\s?App\.)?'
+    r'|Mass\.(?:\s?App\.\s?Ct\.)?|N\.J\.(?:\s?Super\.)?|Pa\.(?:\s?Super\.)?'
+    r'|Haw\.|Kan\.|Minn\.|Mont\.|S\.C\.)'
+)
+
+
+def normalize_state_reporter(reporter: str) -> str:
+    """The form the full-cite patterns give the same reporter."""
+    r = re.sub(r"\s+", " ", reporter).replace("Wn.", "Wash.")
+    r = re.sub(r"\.\s*(App|Super|Ct|St|Rptr)\.", r". \1.", r)
+    return re.sub(r"\.\s*(\d(?:d|th))$", r". \1", r)
+
 
 class RegionalReporterMatcher(BaseMatcher):
     def find_all(self, text: str) -> list[Citation]:
@@ -147,7 +185,7 @@ class RegionalReporterMatcher(BaseMatcher):
 
         # Other state reporters
         for m in _STATE_REPORTERS.finditer(text):
-            volume, reporter, page = m.group(1), m.group(2), m.group(3)
+            volume, reporter, page = m.group(1), _spaced(m.group(2)), m.group(3)
             results.append(Citation(
                 raw_text=m.group(0),
                 cite_type=CitationType.CASE,

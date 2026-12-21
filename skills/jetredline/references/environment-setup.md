@@ -104,6 +104,7 @@ fi
 | Text-layer quality | `$SKILL_DIR/textquality.py` |
 | Supplied-source PDFs | `$SKILL_DIR/pdfsource.py` |
 | Authority matching | `$SKILL_DIR/authorities.py` |
+| Supplied opinions, missing authorities | `$SKILL_DIR/supplied_opinions.py` (Step 3a) |
 | Authority text for this run | `<TMPDIR>/sources/` (written by `ndlaw_export.py` and `cite_review.py`; discarded with `<TMPDIR>`) |
 | OOXML fixup | `$SKILL_DIR/ooxml_fixup.py` |
 | OOXML validate | `$SKILL_DIR/ooxml_validate.py <file.docx>` — run it on the tracked-changes .docx after Step 9; exit 1 with diagnostic JSON means Word would call the file unreadable |

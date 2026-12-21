@@ -69,6 +69,20 @@ One or more provided source files could not be fully read. Fact-check and brief-
 **Inputs ingested: N of M.**
 ```
 
+**Authorities-not-available warning (conditional — render whenever Step 3a or Pass 3D ended with cited authorities nobody could read).** Build it from `missing` in `coverage.json` and Pass 3D's not-located list. Omit it when there are none:
+
+```
+## ⚠ Authorities Not Available
+
+The text of these cited authorities was not available to this review. Their existence, quotations, and support for the draft's statements are **not verified**.
+
+| ¶ | Authority | Cited for a quotation? | Where it can be had |
+|---|---|---|---|
+| [N] | [name, citation] | yes / no | Westlaw or Lexis / the issuing court / other |
+
+[The user chose to finish without them. / The user was not asked (unattended run).] Saving copies in the case's `authorities` folder and running the review again will include them.
+```
+
 **Authority-text warning (conditional — render whenever Step 11a could not export ND opinion text from the ndlaw corpus).** Place it with the other warnings near the top. Omit it entirely when the export succeeded. Use the first form when the link-only fallback ran (the MCP tools answered), the second when neither the corpus nor the MCP connection was reachable:
 
 ```

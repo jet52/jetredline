@@ -20,6 +20,7 @@ def _auto_register():
     """Import all pattern modules to trigger registration."""
     from jetcite.patterns import (  # noqa: F401
         constitutions,
+        databases,
         federal_cases,
         federal_laws,
         federal_rules,

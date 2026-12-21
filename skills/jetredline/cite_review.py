@@ -4312,7 +4312,7 @@ def _gov_official_pdf(info: dict, c: dict, pinpoint: str | None,
     """The pane's official-PDF entry for a govinfo citation."""
     doc = info["doc"]
     page_src = c.get("pin_page")
-    if not page_src and pinpoint and re.match(r"(?i)at\s+\d", pinpoint):
+    if not page_src and pinpoint and re.match(r"(?i)at\s+\*?\d", pinpoint):
         page_src = pinpoint
     pin_note = None
     ep = None
@@ -4569,7 +4569,7 @@ def _build_html(title: str, citations: list[dict], paragraphs: list[dict],
         page_anchor = None
         if pin_anchor is None:
             page_src = c.get("pin_page")
-            if not page_src and pinpoint and re.match(r"(?i)at\s+\d", pinpoint):
+            if not page_src and pinpoint and re.match(r"(?i)at\s+\*?\d", pinpoint):
                 page_src = pinpoint
             if page_src:
                 m = re.search(r"\d+", page_src)

@@ -255,6 +255,19 @@ record and agrees. Text that has been through OCR or any automated extraction is
 there to help you find the right page — it is not the thing you are checking
 against.
 
+### Bringing your own copies (Westlaw, Lexis, or anywhere else)
+
+Before the review starts, jetredline makes sure it can read every case the draft cites. It takes North Dakota opinions from ndlaw and looks for copies you have supplied:
+
+- a Westlaw or Lexis zip anywhere in the case folder or a folder under it;
+- any file in a folder named `authorities` (`.doc`, `.docx`, `.rtf`, `.pdf`, `.txt`, `.html`), whatever its name.
+
+Each document is matched by the citations and docket number printed in it, not by its filename. On the review page a supplied opinion opens at the cited page with the draft's quotation highlighted and its italics kept; the service's synopsis and headnotes are left out.
+
+If a cited case still has no text, jetredline tells you which ones, gives you a line to paste into Westlaw's or Lexis's get-and-print box, and asks whether you want to get them before it finishes. If you go on without them, the report lists them as not reviewed.
+
+The Lexis layout is supported from its published format and has not been tried on a real download. Old binary Word files (`.doc` saved by Word 2003 or earlier) are reported as unreadable: save them as `.docx` or PDF. Westlaw's `.doc` files are really RTF and are read directly.
+
 ## File Structure
 
 ```
@@ -286,6 +299,7 @@ jetredline/
 │       ├── textquality.py          # PDF text-layer triage: ok / image-only / corrupt (vendored)
 │       ├── pdfsource.py           # Supplied-source PDFs: probe/locate/extract/compact
 │       ├── authorities.py         # Pass 3D: inventory / candidates / match
+│       ├── supplied_opinions.py   # Westlaw/Lexis zips and authorities/ files -> source text; lists cited cases with none
 │       ├── pdf_page_grep.py        # Find strings in PDFs, report their pages (--batch: many searches, one call)
 │       ├── pdf_text_sidecars.py    # Write <file>.txt beside each PDF once, for Passes 4 and 6
 │       ├── pass_results.py         # Assemble what the delegated passes wrote: facts ledger, via map, report tables

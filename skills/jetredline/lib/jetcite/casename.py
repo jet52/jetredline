@@ -90,6 +90,9 @@ def _clean_window(window: str) -> str:
     w = re.sub(r"[*_\s]+$", "", window)
     w = w.rstrip(",")
     w = re.sub(r"[*_\s]+$", "", w)
+    # The docket number of an unreported case stands between its name and its
+    # cite: "In re Doe, No. 01-23-45678-CV, 2022 WL 9999999".
+    w = re.sub(r"[*_]*,\s*Nos?\.\s*[\w.:&,\s–-]{3,60}$", "", w)
     return w
 
 

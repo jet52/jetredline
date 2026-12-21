@@ -180,7 +180,7 @@ If the user did specify a preference, honor it:
 
 ### Step 0.6: Review Scope & Run Announcement
 
-**Do not ask the user to choose a depth or scope of review.** jetredline runs the full pass suite by default. Never present a "what depth of redline" question or a checklist of passes. (The only sanctioned scoping questions remain the *doc type* question in Step 0.1, asked only when genuinely ambiguous, and nothing else.)
+**Do not ask the user to choose a depth or scope of review.** jetredline runs the full pass suite by default. Never present a "what depth of redline" question or a checklist of passes. (The only sanctioned scoping question remains the *doc type* question in Step 0.1, asked only when genuinely ambiguous. Asking about authorities whose text is missing, Step 3a, is not a scoping question.)
 
 **Announce the full run.** After detecting `DOC_TYPE` (Step 0.1) and before launching passes, state in one short paragraph: (a) that you're doing a complete review, (b) the passes that will run, (c) the deliverables, and (d) that the user can narrow the scope next time by saying so at invocation. Keep it to a few lines — do **not** turn it into a checklist or a question. Suggested form (trim passes that don't apply, e.g. omit dissent/concurrence cross-check when none is present, or supplied authorities when the case directory holds no candidate PDFs):
 
@@ -251,9 +251,26 @@ Exit 1 means no hits (pass nothing); exit 2 means a bad pattern or unreadable fi
    $VENV_PYTHON "${CLAUDE_SKILL_DIR}/extract_text.py" --input <draft.docx> --output <TMPDIR>/<stem>.md
    ```
    Then Read the generated markdown — it is the `<opinion_md_path>` used by Pass 3 and Step 11. The script preserves literal ¶ markers, reconstructs Word automatic paragraph numbering (including style-based numbering like the chambers template's MainBody `[¶N]`), extracts footnotes as `[^N]` references, resolves any existing tracked changes to the as-accepted view, and marks structure that exists only as Word formatting: a heading-styled paragraph becomes `# I` / `## A` / `### 1`, and each line of a block-quote paragraph gets a `> ` prefix (the citation scanner will not resolve an `Id.` to a case cited inside a `> ` line). **These `#` and `> ` markers are extraction artifacts, not draft text: never include one in an edit's `old`, `new`, or `anchor`.** Its stderr summary reports those counts — if the input already carries tracked changes, mention that to the user. For pasted text or a markdown file, read it directly. **Count paragraphs** (¶ markers or logical paragraphs) to determine opinion length.
+3a. **Collect the text of every cited authority, and ask about what is missing** (CLI and Cowork; skip when the scope excludes Pass 3). Run both commands, in this order:
+   ```bash
+   $VENV_PYTHON "${CLAUDE_SKILL_DIR}/ndlaw_export.py" --opinion <opinion_md_path> --sources-dir <TMPDIR>/sources --meta-out <TMPDIR>/sources.json
+   $VENV_PYTHON "${CLAUDE_SKILL_DIR}/supplied_opinions.py" --opinion <opinion_md_path> --case-dir <working_dir> --record-dir <record_item_dir> --sources-dir <TMPDIR>/sources --work-dir <TMPDIR>/supplied --sources-meta <TMPDIR>/sources.json --report <TMPDIR>/coverage.json
+   ```
+   The first pulls North Dakota opinions from ndlaw (exit 2: no backend; see Step 11a, and go on to the second command). The second looks for a Westlaw or Lexis zip in the working directory and every folder under it, treats every file in an `authorities` folder as possibly a cited authority, matches each document to the draft's citations by the citations and docket number printed in it, and tries the web for cases still without text. Omit `--record-dir` when no record was split. **Exit 3 is the script reporting missing authorities, not a failure.** Read its lines:
+   - `SUPPLIED`: matched, and now a source file for Pass 3B and the review page. Name the services and the count in the Step 12 summary.
+   - `UNMATCHED`: supplied, but not a case the draft cites under that citation. A statute, treatise, or article goes to Pass 3D (its text is at `text` in `coverage.json`). An opinion the draft does not cite is only mentioned to the user.
+   - `UNREADABLE`, `NOTE`: tell the user the file and the reason. Never open a file reported as holding concealed text.
+   - `MISSING`: a cited case whose text this review does not have.
+
+   **When anything is `MISSING`, ask before the review goes further.** Launch the passes that read no authorities (1, 4, 6, 7) first so the wait costs nothing. Then list the missing cases in the chat, each with its ¶, followed by the `GET_AND_PRINT` line in a code block (it pastes into the "Get & Print" or "Get a Document" box on Westlaw or Lexis), and ask with `AskUserQuestion`:
+   - **Question:** "[N] cited case(s) have no text available to this review. Do you want to get them from Westlaw, Lexis, or elsewhere before I finish?"
+   - **Header:** "Authorities"
+   - **Options:** (1) **I'll get them**: save the zip or the files in `<working_dir>/authorities/`, then say so; (2) **Finish without them**: they will be listed as not reviewed.
+
+   If the user gets them, wait for word that the files are in place, run the second command again, and ask again only about cases that are still missing and that the user expected to be there. Do not launch Pass 3B or 3D until this is settled. A user who already said to finish without asking, an unattended run, and audit mode are not asked: go on, and report the cases as below. Whatever is still missing at the end goes in **⚠ Authorities Not Available** in the analysis document and in the Step 12 summary; never let a citation whose authority nobody could read pass as verified.
 4. **Delegate Pass 1** (jurisdictional check) to a subagent — see Pass 1 below
 5. **Delegate Pass 3** (citation verification) to a subagent — see Pass 3 below
-5a. **Delegate Pass 3D** (supplied authorities) to a subagent if the case directory holds PDFs beyond the briefs and record items identified in Step 0 — see Pass 3 Part D below. It runs independently of Pass 3B (it generates its own cite JSON), so launch it in parallel with the other subagents.
+5a. **Delegate Pass 3D** (supplied authorities) to a subagent if the case directory holds PDFs beyond the briefs and record items identified in Step 0, or Step 3a listed `UNMATCHED` documents — see Pass 3 Part D below. It runs independently of Pass 3B (it generates its own cite JSON), so launch it in parallel with the other subagents.
 6. **Delegate Pass 4** (fact-checking) to a subagent if PDF materials were identified in Step 0 — see Pass 4 below
 6a. **Delegate Pass 6** (brief matching) to a subagent if briefs were identified in Step 0 — see Pass 6 below
 6b. **Delegate Pass 7** (dissent/concurrence cross-check) to a subagent if a dissent or concurrence was identified in Step 0 and `DOC_TYPE == opinion` — see Pass 7 below
@@ -290,7 +307,7 @@ Exit 1 means no hits (pass nothing); exit 2 means a bad pattern or unreadable fi
    Writes `<stem>-ANALYSIS.html` beside the markdown — a single self-contained file, safe to email or hand over in Cowork as-is. Add `--cite-review <stem>-CITE-REVIEW.html` once Step 11b has produced that page. `--check` exits 3 if any source line failed to survive into the page; if so, say so and deliver the markdown alongside — never silently ship a page that dropped content. Every citation in the page is a link: North Dakota opinions, N.D.C.C., N.D.A.C., and court rules to ndlaw.org, everything else to its official source; the links are added at render time, so write the markdown as before and never hand-link a citation for this. The venv python is what makes them: if stderr says `citations are NOT linked`, re-run with `$VENV_PYTHON`, and if that fails too, deliver the page and say its citations are unlinked. Re-run after any edit to the markdown (idempotent). Skip only in audit mode and web mode.
 11. **Generate the citation review page** (CLI and Cowork) after Pass 3 completes. Full procedure, fallbacks, and flag semantics: `references/cite-review-workflow.md` — Read it the first time this runs in a session and whenever a step below fails.
 
-    **11a. Pull ND authority text + direct URLs from ndlaw into this run's sources directory (zero token cost):**
+    **11a. Pull ND authority text + direct URLs from ndlaw into this run's sources directory (zero token cost).** Step 3a already did this; run it here only if Step 3a was skipped, because it rewrites `sources.json` and drops the supplied PDFs Step 3a recorded there:
     ```bash
     $VENV_PYTHON "${CLAUDE_SKILL_DIR}/ndlaw_export.py" --opinion <opinion_md_path> --sources-dir <TMPDIR>/sources --meta-out <TMPDIR>/sources.json
     ```
@@ -432,7 +449,7 @@ Pass 3B verifies ALL North Dakota citations — cases, statutes, constitution, c
 
 **Delegation:** Launch a subagent with the Agent tool (subagent_type: `general-purpose`) and a prompt of this form:
 
-> Read `${CLAUDE_SKILL_DIR}/references/pass-instructions/pass3b-citations.md` and follow it. The skill root is `${CLAUDE_SKILL_DIR}`; the venv python is `[the $VENV_PYTHON value from Environment Setup]`. The opinion file is at `[opinion_path]`; write the passages ledger to `<TMPDIR>/passages.json` and the results file to `<TMPDIR>/results/pass3b.md`. Here is the extracted citation list: [numbered list — ¶, citation text, proposition, quoted text if any, signal].
+> Read `${CLAUDE_SKILL_DIR}/references/pass-instructions/pass3b-citations.md` and follow it. The skill root is `${CLAUDE_SKILL_DIR}`; the venv python is `[the $VENV_PYTHON value from Environment Setup]`. The opinion file is at `[opinion_path]`; write the passages ledger to `<TMPDIR>/passages.json` and the results file to `<TMPDIR>/results/pass3b.md`. Text collected for this run, including any the user supplied from Westlaw or Lexis, is in `<TMPDIR>/sources`; `<TMPDIR>/coverage.json` says where each case's text came from and lists the ones with none. Here is the extracted citation list: [numbered list — ¶, citation text, proposition, quoted text if any, signal].
 
 **Writes** `<TMPDIR>/results/pass3b.md`: the full results table (`¶ | Citation | Type | Caption Check | Quote Check | Supports? | Via | Source Link | Notes`), the summary line with counts by type, the lookup-methods tally for case citations (`ndlaw / CourtListener / local / web / not found`), and the ND web-fallback note; and `<TMPDIR>/passages.json` (the passages ledger embedded in the citation-review HTML). **Returns:** the summary line, the tally, the note, and only the **problem rows**: every row that is not clean (caption mismatch with `canonical_case_name` and `name_similarity`, quote discrepancy, partial or no support, not found or unverified, a parallel-cite or reporter-pin correction with its `formatted` value, an unresolved short form). The file reaches the analysis document through its `<!-- include: pass3b -->` placeholder (Step 10) and feeds `via.json` (Step 11b); never retype the table. The instructions enforce the closed-loop case-name rule (correct same-cite typos only; never harmonize different citations) — Step 8a depends on the resulting Caption Check column and `name_similarity` values.
 
@@ -466,7 +483,9 @@ A draft may rely on sources the citation parser cannot recognize — a conventio
 
 **Delegation:** Launch a subagent with the Agent tool (subagent_type: `general-purpose`) and a prompt of this form:
 
-> Read `${CLAUDE_SKILL_DIR}/references/pass-instructions/pass3d-authorities.md` and follow it. The skill root is `${CLAUDE_SKILL_DIR}`; the venv python is `[the $VENV_PYTHON value from Environment Setup]`. The draft opinion markdown is at `[opinion_md_path]`; the case directory is `[working_dir]`; TMPDIR is `<TMPDIR>`.
+> Read `${CLAUDE_SKILL_DIR}/references/pass-instructions/pass3d-authorities.md` and follow it. The skill root is `${CLAUDE_SKILL_DIR}`; the venv python is `[the $VENV_PYTHON value from Environment Setup]`. The draft opinion markdown is at `[opinion_md_path]`; the case directory is `[working_dir]`; TMPDIR is `<TMPDIR>`. Step 3a's report is `<TMPDIR>/coverage.json`.
+
+**Works not located.** If this pass reports works the draft relies on with no copy supplied, ask about them the way Step 3a asks about missing cases (one question, all of them together), unless the user already chose to finish without missing authorities. When copies arrive, run this pass again on those references only.
 
 **Returns:** the supplied-authorities table (`¶ | Authority | Kind | Cited page | Matched file | Page check | Quote check | Supports? | Notes`), a summary line, and two findings lists: **authorities relied on but not located** (the draft cites a work with no copy in the case directory — carry each into the analysis document; this is exactly what chambers wants flagged) and supplied-but-unreferenced PDFs (informational). The subagent also writes `<TMPDIR>/authorities.json` (the ledger Step 11b embeds via `--authorities-json`) and places page extracts in `<working_dir>/authorities/`.
 
@@ -554,7 +573,7 @@ Every miss of either kind is listed in the ledger line and in `## ⚠ Source Mat
 
 **Acknowledgment gate — fires only when a claim-bearing input was not fully ingested.** If any identified input was not fully ingested, do **not** present the run as complete. Name the file(s), the reason (no text layer / image-only / garbled OCR), and the affected passes (Pass 4 fact-check, Pass 6 brief-matching), then ask the user to acknowledge that coverage is incomplete before final outputs are produced. Use `AskUserQuestion` (CLI) or a direct question (Web). When N < M you must also render the `## ⚠ Source Materials Not Reviewed` section (see `references/analysis-template.md`) and use the incomplete-coverage form of the Step 12 header.
 
-> **This is an exceptional-condition gate, not a scope or depth question.** It is the *only* sanctioned interactive pause besides the Step 0.1 doc-type question. Do not generalize it, and never use it to offer pass selection. When N == M, skip it silently and proceed.
+> **This is an exceptional-condition gate, not a scope or depth question.** The only other sanctioned pauses are the Step 0.1 doc-type question and the missing-authorities question (Step 3a, and once more for works Pass 3D could not locate). Do not generalize it, and never use it to offer pass selection. When N == M, skip it silently and proceed.
 
 **Unattended runs:** when no one is there to answer (a headless or scheduled session, a run the user said to complete without questions, or `AskUserQuestion` unavailable or unanswered), do not wait. Proceed with the ⚠ section and the incomplete-coverage Step 12 header, and open the Step 12 summary by saying that coverage is incomplete and was not acknowledged.
 
@@ -585,6 +604,8 @@ After all outputs are generated, present a clear summary to the user:
 > **Sources out of reach:** *(only when the Step 0 preflight warned — one line per host or MCP server, with the fix)*
 >
 > **Concealed text:** *(only when the scan found something or could not run — per file: how many passages, of which kind, on which pages; where the report for a person is; or which files were not scanned. Never the text itself.)*
+>
+> **Authorities not available:** *(only when Step 3a or Pass 3D left some — each with its ¶; say whether the user chose to finish without them or was not asked)*
 >
 > **Documents generated:**
 > - Tracked-changes .docx: `<filename>` *(if generated)*

@@ -28,6 +28,7 @@ from jetcite.casename import _NOT_A_NAME, _SIGNALS
 from jetcite.models import Citation, CitationType
 from jetcite.patterns import register
 from jetcite.patterns.base import BaseMatcher
+from jetcite.patterns.regional import STATE_REPORTER_PIN, normalize_state_reporter
 
 _PAGE = r"(\d+(?:\s*[-–]\s*\d+)?)"
 # A page that may carry thousands commas: the Federal Register runs past
@@ -53,6 +54,10 @@ _FR_PIN = re.compile(
 _REGIONAL_PIN = re.compile(
     r"\b(\d+)\s+(N\.\s?W\.|N\.\s?E\.|S\.\s?E\.|S\.\s?W\.|So\.|A\.|P\.)\s?([23]d)?\s+at\s+" + _PAGE
 )
+
+# Official state reporters: "999 Ill. App. 3d at 508", "999 Neb. at 505".
+_STATE_PIN = re.compile(
+    r"\b(\d+)\s+(" + STATE_REPORTER_PIN + r")\s+at\s+" + _PAGE)
 
 # Neutral "at ¶" short form. The full-cite pattern in neutral.py also accepts
 # "at ¶" now; this candidate matters when the same cite appeared earlier and
@@ -81,7 +86,7 @@ _NAME_AT_PARA_PIN = re.compile(rf"\b({_NAME}),?\s+at\s+" + _PARA)
 _ID_PIN = re.compile(
     r"(?<![A-Za-z])(?P<mk>[*_]{0,2})(?P<word>[Ii]d\.)(?P=mk)"
     r"(?:\s+at\s+(?:¶¶?\s*(?P<para_at>\d+(?:\s*[-–]\s*\d+)?)"
-    r"|(?P<page>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\s*[-–]\s*\d+(?:,\d{3})*)?)(?![\d,]\d))"
+    r"|(?P<page>\*\d+(?:\s*[-–]\s*\*?\d+)?|(?:\d{1,3}(?:,\d{3})+|\d+)(?:\s*[-–]\s*\d+(?:,\d{3})*)?)(?![\d,]\d))"
     r"|[,\s]+¶¶?\s*(?P<para>\d+(?:\s*[-–]\s*\d+)?))?"
 )
 
@@ -216,6 +221,14 @@ class PinCiteMatcher(BaseMatcher):
                 components={"shape": "reporter_pin", "volume": m.group(1),
                             "reporter": _normalize_regional(m.group(2), m.group(3))},
                 pin_page=m.group(4),
+            ))
+
+        for m in _STATE_PIN.finditer(text):
+            results.append(_pin(
+                m.group(0), m.start(),
+                components={"shape": "reporter_pin", "volume": m.group(1),
+                            "reporter": normalize_state_reporter(m.group(2))},
+                pin_page=m.group(3),
             ))
 
         # ND neutral "at ¶" short form (Supreme Court and Court of Appeals)

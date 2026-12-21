@@ -13,6 +13,8 @@ from jetcite.models import Citation, CitationType
 from jetcite.patterns import get_matchers
 from jetcite.pin_lists import (
     TRAILING_FULL_CITE_PIN,
+    TRAILING_PARA_PIN,
+    TRAILING_STAR_PIN,
     attach_pin_lists,
     pin_list_end,
 )
@@ -41,6 +43,14 @@ def _capture_trailing_page_pins(citations: list[Citation], text: str) -> None:
         if c.cite_type != CitationType.CASE or c.is_pin_cite or c.pinpoint:
             continue
         after = text[c.position + len(c.raw_text):]
+        if "number" in c.components and "reporter" not in c.components:
+            # A public-domain cite pins to a paragraph, never to a page.
+            if m := TRAILING_PARA_PIN.match(after):
+                c.pinpoint = f"¶ {m.group(2)}"
+            continue
+        if m := TRAILING_STAR_PIN.match(after):
+            c.pinpoint = f"at {m.group(1)}"
+            continue
         m = TRAILING_FULL_CITE_PIN.match(after)
         if m:
             c.pinpoint = f"at {m.group(1)}"

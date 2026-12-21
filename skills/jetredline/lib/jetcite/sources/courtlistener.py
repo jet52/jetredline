@@ -225,7 +225,9 @@ def fetch_courtlistener(
         # Neutral citations (e.g. "1997 ND 11") — map year/number to volume/page
         elif components.get("year") and components.get("number"):
             jurisdiction = citation.jurisdiction if hasattr(citation, "jurisdiction") else ""
-            reporter = jurisdiction.upper() if jurisdiction else ""
+            # The court token when the cite has one ("IL App (5th)", "ND App").
+            reporter = components.get("court") or (
+                jurisdiction.upper() if jurisdiction else "")
             if reporter:
                 result = _fetch_via_citation_lookup(
                     volume=components["year"],

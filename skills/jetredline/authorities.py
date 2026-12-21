@@ -52,11 +52,13 @@ except ImportError:  # pragma: no cover - packaging guard
 __all__ = ["inventory", "identify", "candidates_from_draft", "match",
            "score_reference"]
 
-#: Directories never worth walking for authorities. `authorities/` holds this
-#: pipeline's own page extracts -- ingesting them would match a reference to a
-#: file derived from that same reference.
-_SKIP_DIRS = {"record_items", "authorities", "__pycache__", "node_modules",
-              ".git", ".venv"}
+#: Directories never worth walking for authorities.
+_SKIP_DIRS = {"record_items", "__pycache__", "node_modules", ".git", ".venv"}
+
+#: `authorities/` is where people put authorities, so every file in it is a
+#: candidate -- except this pipeline's own page extracts ("<slug>_p1521-1523.pdf"),
+#: which would match a reference to a file derived from that same reference.
+_EXTRACT_NAME = re.compile(r"_p\d+(?:-\d+)?(?:\.\w+)?\.pdf$", re.IGNORECASE)
 
 #: Filename fragments owned by other passes.
 _SKIP_NAME_BITS = ("_Apt-Br", "_Ape-Br", "_Amicus-Br", "Notice-of-Appeal",
@@ -143,8 +145,12 @@ def _pdf_metadata(path: Path) -> dict:
 
 
 def inventory(root: Path, manifest: list[dict] | None = None,
-              skip: set[str] | None = None) -> list[dict]:
+              skip: set[str] | None = None,
+              claimed: set[str] | None = None) -> list[dict]:
     """Candidate authority PDFs under ``root``.
+
+    ``claimed`` holds the paths supplied_opinions.py already matched to a cited
+    case; those need no second match here.
 
     Excludes anything another pass already owns: briefs named in the manifest,
     record items, and the conventional brief/notice filename patterns.
@@ -157,6 +163,10 @@ def inventory(root: Path, manifest: list[dict] | None = None,
     for p in sorted(root.rglob("*.pdf")):
         rel = p.relative_to(root)
         if any(part in skip or part.startswith(".") for part in rel.parts[:-1]):
+            continue
+        if "authorities" in rel.parts[:-1] and _EXTRACT_NAME.search(p.name):
+            continue
+        if claimed and str(p.resolve()) in claimed:
             continue
         if p.name in owned:
             continue
@@ -485,6 +495,20 @@ def load_manifest(p) -> list[dict] | None:
     return [e for e in data if isinstance(e, dict)]
 
 
+def _coverage_files(report: Path | None) -> tuple[set[str], list[Path]]:
+    """(PDFs already matched to a cited case, PDFs nobody has matched yet)."""
+    if not report:
+        return set(), []
+    try:
+        data = json.loads(Path(report).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set(), []
+    pdf = lambda rows: [Path(r["path"]) for r in rows or []  # noqa: E731
+                        if str(r.get("path", "")).lower().endswith(".pdf")]
+    return ({str(p.resolve()) for p in pdf(data.get("used"))},
+            [p for p in pdf(data.get("unused")) if p.is_file()])
+
+
 def _scan_for_concealed_text(files: list[dict], hidden_dir: Path) -> None:
     """Scan each inventoried PDF for concealed text (hidden_scan.py).
 
@@ -548,6 +572,10 @@ def main() -> int:
     p_inv.add_argument("dir", type=Path)
     p_inv.add_argument("--manifest", type=Path)
     p_inv.add_argument("--json", action="store_true")
+    p_inv.add_argument("--coverage", type=Path,
+                       help="supplied_opinions.py's report: files it matched to "
+                            "a cited case are left out, and documents it could "
+                            "not match (from a zip, say) are added")
     p_inv.add_argument("--hidden-dir", type=Path,
                        help="scan each PDF for concealed text and merge the "
                             "findings into this directory (hidden_scan.py)")
@@ -569,7 +597,10 @@ def main() -> int:
     a = ap.parse_args()
 
     if a.cmd == "inventory":
-        res = inventory(a.dir, manifest=load_manifest(a.manifest))
+        claimed, extra = _coverage_files(a.coverage)
+        res = inventory(a.dir, manifest=load_manifest(a.manifest), claimed=claimed)
+        have = {str(Path(r["path"]).resolve()) for r in res}
+        res += [identify(p) for p in extra if str(p.resolve()) not in have]
         if a.hidden_dir:
             _scan_for_concealed_text(res, a.hidden_dir)
         if a.json:
